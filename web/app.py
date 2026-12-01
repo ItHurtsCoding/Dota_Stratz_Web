@@ -1,0 +1,971 @@
+from __future__ import annotations
+
+import dataclasses
+import time
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from src.api.stratz_client import StratzClient
+from src.api.valve_client import ValveDatafeedClient
+from src.config import (
+    APP_VERSION,
+    ASSETS_DIR,
+    BRACKET_OPTIONS,
+    GAME_MODES,
+    GAME_MODES_BY_CODE,
+    HERO_IMAGES_DIR,
+    IMAGES_DIR,
+    ITEM_IMAGES_DIR,
+    AVATAR_IMAGES_DIR,
+    POSITION_OPTIONS,
+    PROJECT_ROOT,
+    STRATZ_API_PORTAL_URL,
+    STRATZ_LIMIT_PER_DAY,
+    STRATZ_LIMIT_PER_HOUR,
+    compute_average_team_rank,
+    compute_position_meta_tier,
+    format_relative_time,
+    format_season_rank,
+    get_stratz_token,
+    normalize_steam_id32,
+    save_stratz_token,
+    steam_id32_to_64,
+)
+from src.database.db import DatabaseManager
+from src.services.asset_manager import AssetManager
+from src.services.draft_analyzer import (
+    RANDOM_DRAFT_MODES,
+    DraftSlotInput,
+    evaluate_team_draft,
+    generate_random_draft,
+)
+from src.services.draft_ml_model import predict_draft_win_probability
+from src.services.draft_recommender import recommend_picks_for_slot
+from src.services.match_analyzer import analyze_match_detailed, compute_team_error_analytics
+from src.services.stats_hypothesis import resolve_team_lanes, run_team_hypothesis_tests
+from src.services.sync_service import SyncService
+from src.services.team_hero_ds import evaluate_player_pool_for_team
+
+FRONTEND_DIR = PROJECT_ROOT / "frontend"
+
+ROLE_LABELS: dict[int, str] = {
+    1: "Carry",
+    2: "Mid",
+    3: "Offlane",
+    4: "Soft Support",
+    5: "Hard Support",
+}
+
+
+def _hero_slug(internal_name: str) -> str:
+    s = (internal_name or "").strip().lower()
+    return s[len("npc_dota_hero_"):] if s.startswith("npc_dota_hero_") else s
+
+
+def _item_slug(internal_name: str) -> str:
+    s = (internal_name or "").strip().lower()
+    return s[len("item_"):] if s.startswith("item_") else s
+
+
+def hero_icon_url(internal_name: str) -> str:
+    slug = _hero_slug(internal_name)
+    if not slug:
+        return ""
+    local = HERO_IMAGES_DIR / f"{slug}.png"
+    if local.exists():
+        return f"/media/heroes/{slug}.png"
+    return f"https://cdn.fastly.steamstatic.com/apps/dota2/images/dota_react/heroes/{slug}.png"
+
+
+def item_icon_url(internal_name: str) -> str:
+    slug = _item_slug(internal_name)
+    if not slug:
+        return ""
+    local = ITEM_IMAGES_DIR / f"{slug}.png"
+    if local.exists():
+        return f"/media/items/{slug}.png"
+    return f"https://cdn.fastly.steamstatic.com/apps/dota2/images/dota_react/items/{slug}.png"
+
+
+def avatar_icon_url(steam_account_id: int) -> str:
+    sid = int(steam_account_id or 0)
+    if sid > 0:
+        for ext in ("jpg", "png", "jpeg", "webp"):
+            p = AVATAR_IMAGES_DIR / f"{sid}.{ext}"
+            if p.exists():
+                return f"/media/avatars/{sid}.{ext}"
+    return ""
+
+
+# ------------------------------------------------------------------
+# Pydantic Request Models (module-level for FastAPI annotation resolution)
+# ------------------------------------------------------------------
+class MemberUpsertBody(BaseModel):
+    steam_id: str = Field(..., min_length=1)
+    custom_name: str = ""
+    role_note: str = ""
+    slot: int = 1
+
+
+class MemberSlotBody(BaseModel):
+    slot: int = Field(..., ge=0, le=5)
+    swap: bool = True
+
+
+class MemberRenameBody(BaseModel):
+    custom_name: str = Field(..., min_length=1)
+    role_note: str | None = None
+
+
+class MemberHeroBody(BaseModel):
+    hero_id: int = Field(..., ge=0)
+
+
+class DraftEvaluateBody(BaseModel):
+    game_mode: str = "ALL_PICK_RANKED"
+    ally_slots: dict[int, int] = Field(default_factory=dict)  # {1: hero_id, ...}
+    enemy_hero_ids: list[int] = Field(default_factory=list)
+
+
+class DraftRandomBody(BaseModel):
+    game_mode: str = "ALL_PICK_RANKED"
+    mode: str = "best_mixed"
+    previous_hero_ids: dict[int, int] = Field(default_factory=dict)
+    exclude_hero_ids: list[int] = Field(default_factory=list)
+    for_enemies: bool = False
+
+
+class DraftRecommendBody(BaseModel):
+    game_mode: str = "ALL_PICK_RANKED"
+    target_slot: int = Field(1, ge=1, le=5)
+    ally_slots: dict[int, int] = Field(default_factory=dict)
+    enemy_hero_ids: list[int] = Field(default_factory=list)
+
+
+class SyncMatchesBody(BaseModel):
+    target_matches: int = Field(500, ge=10, le=2000)
+    team_only: bool = True
+    min_team_players: int = Field(2, ge=1, le=5)
+
+
+class SyncMatchupsBody(BaseModel):
+    hero_ids: list[int] = Field(default_factory=list)
+
+
+class TokenBody(BaseModel):
+    token: str = ""
+
+
+class AppearanceBody(BaseModel):
+    theme: str = "dark"
+    font_preset: str = "onest"
+
+
+def create_app(db_path: Path | None = None) -> FastAPI:
+    app = FastAPI(
+        title="Dota 2 Meta & Team Tracker Web",
+        version=APP_VERSION,
+        docs_url="/api/docs",
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    db = DatabaseManager(db_path=db_path) if db_path is not None else DatabaseManager()
+    sync_service = SyncService(db=db)
+    assets = AssetManager()
+
+    # Подключаем статику (фронтенд, локальные шрифты, иконки)
+    if FRONTEND_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
+    if (ASSETS_DIR / "fonts").exists():
+        app.mount("/assets/fonts", StaticFiles(directory=str(ASSETS_DIR / "fonts")), name="fonts")
+    if IMAGES_DIR.exists():
+        app.mount("/media", StaticFiles(directory=str(IMAGES_DIR)), name="media")
+
+    # ------------------------------------------------------------------
+    # Entrypoint HTML
+    # ------------------------------------------------------------------
+    @app.get("/", include_in_schema=False)
+    def serve_index():
+        idx = FRONTEND_DIR / "index.html"
+        if idx.exists():
+            return FileResponse(str(idx))
+        return JSONResponse({"status": "ok", "message": "Dota 2 Meta & Team Tracker API is running."})
+
+    # ------------------------------------------------------------------
+    # Bootstrap & Reference Data
+    # ------------------------------------------------------------------
+    @app.get("/api/bootstrap")
+    def api_bootstrap() -> dict[str, Any]:
+        heroes = db.get_heroes()
+        members = db.get_team_members()
+        return {
+            "version": APP_VERSION,
+            "has_token": bool(get_stratz_token()),
+            "stratz_portal_url": STRATZ_API_PORTAL_URL,
+            "theme": db.get_meta("ui_theme", "dark"),
+            "font_preset": db.get_meta("ui_font_preset", "onest"),
+            "selected_game_mode": db.get_meta("selected_game_mode", "ALL_PICK_RANKED"),
+            "last_sync_meta": format_relative_time(db.get_meta("last_sync_meta", "")),
+            "last_sync_matches": format_relative_time(db.get_meta("last_sync_matches", "")),
+            "game_modes": [{"code": g.code, "label": g.label} for g in GAME_MODES],
+            "brackets": [{"code": b[0], "label": b[1]} for b in BRACKET_OPTIONS],
+            "positions": [{"code": p[0], "label": p[1]} for p in POSITION_OPTIONS],
+            "random_modes": [{"code": r[0], "label": r[1]} for r in RANDOM_DRAFT_MODES],
+            "heroes": [
+                {
+                    "hero_id": h.hero_id,
+                    "name": h.name,
+                    "label": h.label,
+                    "ru_name": h.ru_name,
+                    "primary_attr": h.primary_attr,
+                    "icon": hero_icon_url(h.name),
+                }
+                for h in sorted(heroes, key=lambda x: x.label.lower())
+            ],
+            "roster": [
+                {
+                    "steam_account_id": m.steam_account_id,
+                    "steam_id64": str(steam_id32_to_64(m.steam_account_id)),
+                    "custom_name": m.custom_name,
+                    "role_note": m.role_note,
+                    "slot": m.slot,
+                    "selected_hero_id": m.selected_hero_id,
+                    "avatar": avatar_icon_url(m.steam_account_id),
+                }
+                for m in members
+            ],
+        }
+
+    # ------------------------------------------------------------------
+    # 1. Overview Dashboard
+    # ------------------------------------------------------------------
+    @app.get("/api/overview")
+    def api_overview(game_mode: str = "ALL_PICK_RANKED") -> dict[str, Any]:
+        patch = db.get_latest_patch()
+        all_matches = db.get_team_matches(limit=500)
+        five_stack = [m for m in all_matches if len(m.players) >= 5]
+
+        mvp_sample = five_stack[:10] if len(five_stack) >= 3 else all_matches[:10]
+        mvp_profiles = compute_team_error_analytics(mvp_sample).player_profiles if mvp_sample else []
+        mvp_info = None
+        if mvp_profiles:
+            best = max(mvp_profiles, key=lambda p: (p.avg_imp, p.win_rate, p.avg_kp_pct))
+            mvp_info = {
+                "player_name": best.player_name,
+                "avg_imp": best.avg_imp,
+                "win_rate": best.win_rate,
+                "avg_kp_pct": best.avg_kp_pct,
+                "matches": best.matches,
+                "sample_tag": "5-стак" if len(five_stack) >= 3 else "последних игр",
+            }
+
+        last_5stack = None
+        if five_stack:
+            lm = five_stack[0]
+            last_5stack = {
+                "match_id": lm.match_id,
+                "is_victory": lm.is_victory,
+                "duration_seconds": lm.duration_seconds,
+                "verdict_tag": lm.verdict_tag,
+                "verdict_reason": lm.verdict_reason,
+                "avg_imp": lm.avg_imp,
+                "start_timestamp": lm.start_timestamp,
+                "players": [
+                    {
+                        "alias_name": p.alias_name,
+                        "hero_name": p.hero_name,
+                        "icon": hero_icon_url(p.hero_internal_name),
+                        "kills": p.kills,
+                        "deaths": p.deaths,
+                        "assists": p.assists,
+                        "imp": p.imp,
+                    }
+                    for p in lm.players
+                ],
+            }
+
+        summaries = db.get_team_summaries(game_mode=game_mode)
+        avg_medal, avg_mmr, spread = compute_average_team_rank([s.season_rank for s in summaries])
+
+        recent_team = all_matches[:10]
+        recent_wins = sum(1 for m in recent_team if m.is_victory)
+        recent_wr = round(recent_wins / len(recent_team) * 100.0, 1) if recent_team else 0.0
+
+        role_meta_raw = db.get_overview_role_meta(game_mode=game_mode, limit_per_role=8)
+        if not any(role_meta_raw.values()) and game_mode != "ALL_PICK_RANKED":
+            role_meta_raw = db.get_overview_role_meta(game_mode="ALL_PICK_RANKED", limit_per_role=8)
+
+        role_meta_out: dict[str, list[dict[str, Any]]] = {}
+        for pos_id, entries in role_meta_raw.items():
+            role_meta_out[pos_id] = [
+                {
+                    "hero_id": e.hero_id,
+                    "hero_name": e.hero_name,
+                    "icon": hero_icon_url(e.hero_internal_name),
+                    "match_count": e.match_count,
+                    "win_rate": e.win_rate,
+                    "rating": e.rating,
+                    "tier": e.tier,
+                    "build_items": [
+                        {
+                            "item_name": bi.get("item_name", ""),
+                            "avg_minute": bi.get("avg_minute", 0),
+                            "icon": item_icon_url(bi.get("item_internal_name", "")),
+                        }
+                        for bi in (e.build_items or [])[:5]
+                    ],
+                }
+                for e in entries
+            ]
+
+        return {
+            "game_mode": game_mode,
+            "patch": {
+                "version": patch.version if patch else "—",
+                "release_timestamp": patch.release_timestamp if patch else 0,
+                "heroes_count": len(db.get_heroes()),
+            },
+            "mvp": mvp_info,
+            "last_5stack": last_5stack,
+            "avg_rank": {"medal": avg_medal, "mmr": avg_mmr, "spread": spread},
+            "team_form": {
+                "recent_matches": len(recent_team),
+                "recent_wins": recent_wins,
+                "recent_wr": recent_wr,
+                "total_matches_db": len(all_matches),
+                "streak": ["W" if m.is_victory else "L" for m in recent_team],
+            },
+            "role_meta": role_meta_out,
+            "team_summaries": [
+                {
+                    "slot": s.slot,
+                    "role": ROLE_LABELS.get(s.slot, "Запас"),
+                    "steam_account_id": s.steam_account_id,
+                    "custom_name": s.custom_name or s.persona_name,
+                    "persona_name": s.persona_name,
+                    "rank": format_season_rank(s.season_rank),
+                    "win_rate": s.win_rate,
+                    "match_count": s.match_count,
+                    "avatar": avatar_icon_url(s.steam_account_id),
+                    "selected_hero_name": s.selected_hero_name,
+                    "selected_hero_icon": hero_icon_url(s.selected_hero_internal_name),
+                    "top_hero_name": s.top_hero_name,
+                    "top_hero_icon": hero_icon_url(s.top_hero_internal_name),
+                }
+                for s in summaries
+                if 1 <= s.slot <= 5
+            ],
+        }
+
+    # ------------------------------------------------------------------
+    # 2. Meta & Item Builds
+    # ------------------------------------------------------------------
+    @app.get("/api/meta")
+    def api_meta(
+        game_mode: str = "ALL_PICK_RANKED",
+        bracket: str = "ALL",
+        position: str = "ALL",
+    ) -> dict[str, Any]:
+        rows = db.get_meta_stats(game_mode=game_mode, bracket_id=bracket, position_id=position)
+        total_picks = sum(r.match_count for r in rows)
+        role_shares: dict[int, dict[str, float]] = {}
+        if position != "ALL":
+            rm = db.get_overview_role_meta(game_mode=game_mode, limit_per_role=200)
+            if not any(rm.values()) and game_mode != "ALL_PICK_RANKED":
+                rm = db.get_overview_role_meta(game_mode="ALL_PICK_RANKED", limit_per_role=200)
+            hero_tot: dict[int, int] = {}
+            hero_pos: dict[int, dict[str, int]] = {}
+            for pos_id, entries in rm.items():
+                for e in entries:
+                    mc = max(0, int(e.match_count or 0))
+                    hero_tot[e.hero_id] = hero_tot.get(e.hero_id, 0) + mc
+                    hero_pos.setdefault(e.hero_id, {})[pos_id] = mc
+            for hid, tot in hero_tot.items():
+                if tot > 0:
+                    role_shares[hid] = {
+                        pid: (cnt / tot) * 100.0 for pid, cnt in hero_pos.get(hid, {}).items()
+                    }
+
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            share = role_shares.get(r.hero_id, {}).get(position) if position != "ALL" else None
+            tier, sort_score, is_off_role = compute_position_meta_tier(
+                win_rate=r.win_rate,
+                match_count=r.match_count,
+                total_slice_picks=total_picks,
+                win_rate_delta=r.win_rate_delta,
+                position_id=position,
+                hero_role_share_pct=share,
+            )
+            out.append(
+                {
+                    "hero_id": r.hero_id,
+                    "hero_name": r.hero_name,
+                    "icon": hero_icon_url(r.hero_internal_name),
+                    "primary_attr": r.primary_attr,
+                    "match_count": r.match_count,
+                    "win_rate": r.win_rate,
+                    "pick_rate": r.pick_rate,
+                    "win_rate_delta": r.win_rate_delta,
+                    "tier": tier,
+                    "sort_score": round(sort_score, 2),
+                    "is_off_role": is_off_role,
+                    "role_share_pct": round(share, 1) if share is not None else None,
+                }
+            )
+        out.sort(key=lambda x: x["sort_score"], reverse=True)
+        return {
+            "game_mode": game_mode,
+            "bracket": bracket,
+            "position": position,
+            "total_heroes": len(out),
+            "rows": out,
+        }
+
+    @app.get("/api/meta/hero/{hero_id}/builds")
+    def api_hero_builds(
+        hero_id: int,
+        bracket: str = "ALL",
+        position: str = "ALL",
+    ) -> dict[str, Any]:
+        rows = db.get_hero_item_builds(hero_id=hero_id, bracket_id=bracket, position_id=position, limit=40)
+        if not rows and (bracket != "ALL" or position != "ALL"):
+            rows = db.get_hero_item_builds(hero_id=hero_id, bracket_id="ALL", position_id="ALL", limit=40)
+
+        stages: dict[str, list[dict[str, Any]]] = {"early": [], "core": [], "late": []}
+        for it in rows:
+            m = float(it.avg_minute or 0.0)
+            st = "early" if m < 15.0 else ("core" if m <= 28.0 else "late")
+            stages[st].append(
+                {
+                    "item_id": it.item_id,
+                    "item_name": it.item_name,
+                    "icon": item_icon_url(it.item_internal_name),
+                    "avg_minute": round(it.avg_minute, 1),
+                    "win_rate": it.win_rate,
+                    "match_count": it.match_count,
+                }
+            )
+
+        pro_pos = position if position != "ALL" else "POSITION_1"
+        pro_build = db.get_hero_pro_build(hero_id=hero_id, bracket_basic="DIVINE_IMMORTAL", position_id=pro_pos)
+        pro_dict = None
+        if pro_build:
+            pro_dict = {
+                "position_id": pro_build.position_id,
+                "match_count": pro_build.match_count,
+                "win_rate": pro_build.win_rate,
+                "starting_items": [
+                    {
+                        "item_name": x.item_name,
+                        "icon": item_icon_url(x.item_internal_name),
+                        "win_rate": x.win_rate,
+                    }
+                    for x in pro_build.starting_items[:6]
+                ],
+                "core_items": [
+                    {
+                        "item_name": x.item_name,
+                        "icon": item_icon_url(x.item_internal_name),
+                        "avg_minute": round(x.avg_minute),
+                        "win_rate": x.win_rate,
+                    }
+                    for x in pro_build.core_items[:8]
+                ],
+                "situational_items": [
+                    {
+                        "item_name": x.item_name,
+                        "icon": item_icon_url(x.item_internal_name),
+                        "avg_minute": round(x.avg_minute),
+                        "win_rate": x.win_rate,
+                    }
+                    for x in pro_build.situational_items[:8]
+                ],
+                "skill_order": [
+                    {"level": sk.level, "slot_key": sk.slot_key, "ability_name": sk.ability_name}
+                    for sk in pro_build.skill_order[:10]
+                ],
+                "talents": [
+                    {
+                        "level": t.level,
+                        "left": {"name": t.left.ability_name, "pick_rate": t.left.pick_rate, "win_rate": t.left.win_rate},
+                        "right": {"name": t.right.ability_name, "pick_rate": t.right.pick_rate, "win_rate": t.right.win_rate},
+                    }
+                    for t in pro_build.talents
+                ],
+            }
+
+        return {"hero_id": hero_id, "stages": stages, "pro_build": pro_dict}
+
+    # ------------------------------------------------------------------
+    # 3. Team Roster & Player Hero Synergy Analysis
+    # ------------------------------------------------------------------
+    @app.get("/api/team")
+    def api_team(game_mode: str = "ALL_PICK_RANKED") -> dict[str, Any]:
+        summaries = db.get_team_summaries(game_mode=game_mode)
+        slots: dict[int, dict[str, Any] | None] = {s: None for s in range(1, 6)}
+        reserve: list[dict[str, Any]] = []
+        for s in summaries:
+            payload = {
+                "steam_account_id": s.steam_account_id,
+                "steam_id64": str(steam_id32_to_64(s.steam_account_id)),
+                "custom_name": s.custom_name or s.persona_name,
+                "persona_name": s.persona_name,
+                "role_note": s.role_note,
+                "slot": s.slot,
+                "role": ROLE_LABELS.get(s.slot, "Запас"),
+                "rank": format_season_rank(s.season_rank),
+                "match_count": s.match_count,
+                "win_rate": s.win_rate,
+                "avatar": avatar_icon_url(s.steam_account_id),
+                "selected_hero_id": s.selected_hero_id,
+                "selected_hero_name": s.selected_hero_name,
+                "selected_hero_icon": hero_icon_url(s.selected_hero_internal_name),
+                "selected_hero_wr": s.selected_hero_wr,
+                "selected_hero_matches": s.selected_hero_matches,
+                "top_hero_name": s.top_hero_name,
+                "top_hero_icon": hero_icon_url(s.top_hero_internal_name),
+            }
+            if 1 <= s.slot <= 5 and slots[s.slot] is None:
+                slots[s.slot] = payload
+            else:
+                reserve.append(payload)
+        return {"game_mode": game_mode, "slots": slots, "reserve": reserve}
+
+    @app.get("/api/team/player/{steam_id}/pool")
+    def api_player_pool(steam_id: int, game_mode: str = "ALL_PICK_RANKED") -> dict[str, Any]:
+        summaries = db.get_team_summaries(game_mode=game_mode)
+        player = next((s for s in summaries if s.steam_account_id == steam_id), None)
+        if player is None:
+            raise HTTPException(status_code=404, detail="Игрок не найден в составе команды.")
+        stats = db.get_player_hero_stats(steam_id, game_mode, limit=120)
+        teammate_picks = [
+            (s.custom_name or s.persona_name or str(s.steam_account_id), s.selected_hero_id, s.selected_hero_name)
+            for s in summaries
+            if s.steam_account_id != steam_id and 1 <= s.slot <= 5 and s.selected_hero_id > 0
+        ]
+        insights = evaluate_player_pool_for_team(
+            db=db,
+            player=player,
+            pool=stats,
+            teammate_picks=teammate_picks,
+            game_mode=game_mode,
+        )
+        rows = []
+        for hs in stats:
+            ins = insights.get(hs.hero_id)
+            rows.append(
+                {
+                    "hero_id": hs.hero_id,
+                    "hero_name": hs.hero_name,
+                    "icon": hero_icon_url(hs.hero_internal_name),
+                    "match_count": hs.match_count,
+                    "win_count": hs.win_count,
+                    "win_rate": hs.win_rate,
+                    "meta_win_rate": hs.meta_win_rate,
+                    "is_picked": hs.hero_id == player.selected_hero_id,
+                    "experience_label": ins.experience_label if ins else "",
+                    "bayes_wr": ins.bayes_wr if ins else hs.win_rate,
+                    "team_games": ins.team_games if ins else 0,
+                    "team_wr": ins.team_wr if ins else None,
+                    "synergy_short": ins.synergy_short if ins else "—",
+                    "synergy_score": ins.synergy_score if ins else 0.0,
+                    "score": ins.ds_score if ins else 50,
+                    "verdict_label": ins.verdict_label if ins else "—",
+                    "verdict_color": ins.verdict_color if ins else "#94a3b8",
+                    "meta_label": ins.meta_label if ins else "",
+                    "highlights": ins.highlights if ins else [],
+                }
+            )
+        return {
+            "steam_account_id": steam_id,
+            "player_name": player.custom_name or player.persona_name,
+            "selected_hero_id": player.selected_hero_id,
+            "rows": rows,
+        }
+
+    @app.post("/api/team/member")
+    def api_upsert_member(body: MemberUpsertBody) -> dict[str, Any]:
+        try:
+            sid32 = normalize_steam_id32(body.steam_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        slot = body.slot if 0 <= body.slot <= 5 else 0
+        name = body.custom_name.strip() or f"Игрок {sid32}"
+        role_note = body.role_note.strip() or (f"POS {slot} · {ROLE_LABELS[slot]}" if 1 <= slot <= 5 else "Запас")
+        db.add_or_update_team_member(
+            sid32,
+            name,
+            role_note,
+            slot=slot,
+            allow_reserve=(slot == 0),
+            swap_if_occupied=True,
+        )
+        return {"ok": True, "steam_account_id": sid32, "steam_id64": str(steam_id32_to_64(sid32))}
+
+    @app.patch("/api/team/member/{steam_id}/slot")
+    def api_set_member_slot(steam_id: int, body: MemberSlotBody) -> dict[str, Any]:
+        db.set_team_member_slot(steam_id, body.slot, swap=body.swap)
+        return {"ok": True}
+
+    @app.patch("/api/team/member/{steam_id}/rename")
+    def api_rename_member(steam_id: int, body: MemberRenameBody) -> dict[str, Any]:
+        db.rename_team_member(steam_id, body.custom_name, body.role_note)
+        return {"ok": True}
+
+    @app.patch("/api/team/member/{steam_id}/hero")
+    def api_set_member_hero(steam_id: int, body: MemberHeroBody) -> dict[str, Any]:
+        db.set_team_member_hero(steam_id, body.hero_id)
+        return {"ok": True}
+
+    @app.delete("/api/team/member/{steam_id}")
+    def api_delete_member(steam_id: int) -> dict[str, Any]:
+        db.remove_team_member(steam_id)
+        return {"ok": True}
+
+    # ------------------------------------------------------------------
+    # 4. Matches & Role-Calibrated Team Error Analytics
+    # ------------------------------------------------------------------
+    def _query_filtered_matches(scope: str, steam_id: int, game_mode: str, limit: int):
+        return db.get_team_matches(
+            steam_account_id=steam_id if (scope == "PLAYER" and steam_id > 0) else None,
+            party_only=(scope == "PARTY"),
+            min_team_players=5 if scope == "STACK5" else (2 if scope == "PARTY" else 1),
+            game_mode=game_mode or "ALL",
+            limit=max(1, min(2000, int(limit))),
+        )
+
+    @app.get("/api/matches")
+    def api_matches(
+        scope: str = "ALL",
+        steam_id: int = 0,
+        game_mode: str = "ALL",
+        limit: int = 2000,
+    ) -> dict[str, Any]:
+        matches = _query_filtered_matches(scope, steam_id, game_mode, limit)
+        total_in_db = db.count_team_matches()
+        wins = sum(1 for m in matches if m.is_victory)
+        party_cnt = sum(1 for m in matches if len(m.players) >= 2)
+        return {
+            "shown": len(matches),
+            "total_in_db": total_in_db,
+            "wins": wins,
+            "win_rate": round(wins / len(matches) * 100.0, 1) if matches else 0.0,
+            "party_count": party_cnt,
+            "last_sync": format_relative_time(db.get_meta("last_sync_matches", "")),
+            "matches": [
+                {
+                    "match_id": m.match_id,
+                    "is_victory": m.is_victory,
+                    "team_is_radiant": m.team_is_radiant,
+                    "start_timestamp": m.start_timestamp,
+                    "duration_seconds": m.duration_seconds,
+                    "game_mode": m.game_mode,
+                    "actual_rank": format_season_rank(m.actual_rank),
+                    "verdict_tag": m.verdict_tag,
+                    "verdict_reason": m.verdict_reason,
+                    "draft_wr_pct": m.draft_wr_pct,
+                    "avg_imp": m.avg_imp,
+                    "lanes": {
+                        "easy": resolve_team_lanes(m)[0],
+                        "mid": resolve_team_lanes(m)[1],
+                        "hard": resolve_team_lanes(m)[2],
+                        "top": m.top_lane,
+                        "bot": m.bot_lane,
+                    },
+                    "stack_size": len(m.players),
+                    "who_played": ", ".join(p.alias_name for p in m.players),
+                }
+                for m in matches
+            ],
+        }
+
+    @app.get("/api/matches/analytics/team")
+    def api_matches_analytics(
+        scope: str = "ALL",
+        steam_id: int = 0,
+        game_mode: str = "ALL",
+        limit: int = 2000,
+    ) -> dict[str, Any]:
+        matches = _query_filtered_matches(scope, steam_id, game_mode, limit)
+        an = compute_team_error_analytics(matches)
+        hyp = run_team_hypothesis_tests(matches)
+        return {
+            "analytics": dataclasses.asdict(an),
+            "factors": dataclasses.asdict(hyp),
+        }
+
+    @app.get("/api/matches/{match_id}")
+    def api_match_detail(match_id: int) -> dict[str, Any]:
+        all_m = db.get_team_matches(limit=2000)
+        m = next((x for x in all_m if x.match_id == match_id), None)
+        if m is None:
+            raise HTTPException(status_code=404, detail="Матч не найден в локальной БД.")
+        deep = db.get_match_deep_stats(match_id)
+        rep = analyze_match_detailed(m, deep_stats=deep)
+        all_p = m.all_players if m.all_players else m.players
+        allies = [p for p in all_p if p.is_radiant == m.team_is_radiant]
+        enemies = [p for p in all_p if p.is_radiant != m.team_is_radiant]
+
+        def _ser_player(p) -> dict[str, Any]:
+            return {
+                "steam_account_id": p.steam_account_id,
+                "alias_name": p.alias_name,
+                "persona_name": p.persona_name,
+                "is_our_stack": p.is_our_stack,
+                "hero_id": p.hero_id,
+                "hero_name": p.hero_name,
+                "hero_icon": hero_icon_url(p.hero_internal_name),
+                "position": p.position,
+                "rank": format_season_rank(p.season_rank),
+                "imp": p.imp,
+                "award": p.award,
+                "kills": p.kills,
+                "deaths": p.deaths,
+                "assists": p.assists,
+                "last_hits": p.last_hits,
+                "denies": p.denies,
+                "networth": p.networth,
+                "gpm": p.gpm,
+                "xpm": p.xpm,
+                "hero_damage": p.hero_damage,
+                "tower_damage": p.tower_damage,
+                "items": [
+                    {"name": iname, "icon": item_icon_url(iname)}
+                    for iname in p.item_internal_names
+                    if iname
+                ],
+            }
+
+        easy_l, mid_l, hard_l = resolve_team_lanes(m)
+        return {
+            "match_id": m.match_id,
+            "is_victory": m.is_victory,
+            "team_is_radiant": m.team_is_radiant,
+            "start_timestamp": m.start_timestamp,
+            "duration_seconds": m.duration_seconds,
+            "game_mode": m.game_mode,
+            "actual_rank": format_season_rank(m.actual_rank),
+            "draft_wr_pct": m.draft_wr_pct,
+            "nw_leads": m.nw_leads,
+            "xp_leads": m.xp_leads,
+            "win_rates": m.win_rates,
+            "events": m.events,
+            "lanes": {"easy": easy_l, "mid": mid_l, "hard": hard_l},
+            "allies": [_ser_player(p) for p in allies],
+            "enemies": [_ser_player(p) for p in enemies],
+            "report": dataclasses.asdict(rep),
+        }
+
+    # ------------------------------------------------------------------
+    # 5. Draft Simulator 9000 (Evaluate + Random + Recommend + P(Win))
+    # ------------------------------------------------------------------
+    @app.post("/api/draft/evaluate")
+    def api_draft_evaluate(body: DraftEvaluateBody) -> dict[str, Any]:
+        heroes_by_id = {h.hero_id: h for h in db.get_heroes()}
+        summaries = db.get_team_summaries(game_mode=body.game_mode)
+        by_slot = {s.slot: s for s in summaries if 1 <= s.slot <= 5}
+
+        slot_inputs: list[DraftSlotInput] = []
+        for slot in range(1, 6):
+            hid = int(body.ally_slots.get(slot) or body.ally_slots.get(str(slot)) or 0)
+            hero = heroes_by_id.get(hid)
+            if hero is None:
+                continue
+            member = by_slot.get(slot)
+            slot_inputs.append(
+                DraftSlotInput(
+                    slot=slot,
+                    role_name=ROLE_LABELS[slot],
+                    steam_account_id=member.steam_account_id if member else 0,
+                    player_name=(member.custom_name or member.persona_name) if member else f"Игрок {slot}",
+                    hero=hero,
+                )
+            )
+
+        if not slot_inputs:
+            return {"empty": True}
+
+        enemy_ids = [int(x) for x in body.enemy_hero_ids if int(x) > 0]
+        ev = evaluate_team_draft(
+            db=db,
+            slots=slot_inputs,
+            game_mode=body.game_mode,
+            bracket_basic="DIVINE_IMMORTAL",
+            enemy_hero_ids=enemy_ids,
+        )
+        ml_pred = None
+        if len(slot_inputs) >= 5:
+            ml_pred = predict_draft_win_probability(
+                db=db,
+                slots=slot_inputs,
+                evaluation=ev,
+                game_mode=body.game_mode,
+                enemy_hero_ids=enemy_ids,
+            )
+
+        ev_dict = dataclasses.asdict(ev)
+        # Добавляем URL иконок героев в pick_reports и good_against
+        for sp in ev_dict.get("pick_reports", []):
+            h = heroes_by_id.get(sp["hero_id"])
+            sp["hero_icon"] = hero_icon_url(h.name) if h else ""
+            for cnt in sp.get("good_against", []):
+                cnt["hero_icon"] = hero_icon_url(cnt.get("hero_internal_name", ""))
+
+        return {
+            "empty": False,
+            "evaluation": ev_dict,
+            "prediction": dataclasses.asdict(ml_pred) if ml_pred else None,
+        }
+
+    @app.post("/api/draft/random")
+    def api_draft_random(body: DraftRandomBody) -> dict[str, Any]:
+        summaries = db.get_team_summaries(game_mode=body.game_mode)
+        slot_accounts = {} if body.for_enemies else {s.slot: s.steam_account_id for s in summaries if 1 <= s.slot <= 5}
+        prev = {int(k): int(v) for k, v in body.previous_hero_ids.items()}
+        picked = generate_random_draft(
+            db=db,
+            slot_account_ids=slot_accounts,
+            mode="meta_near" if body.for_enemies else body.mode,
+            game_mode=body.game_mode,
+            previous_hero_ids=prev,
+            exclude_hero_ids={int(x) for x in body.exclude_hero_ids if int(x) > 0},
+        )
+        return {"picked": {str(k): int(v) for k, v in picked.items()}}
+
+    @app.post("/api/draft/recommend")
+    def api_draft_recommend(body: DraftRecommendBody) -> dict[str, Any]:
+        summaries = db.get_team_summaries(game_mode=body.game_mode)
+        by_slot = {s.slot: s for s in summaries if 1 <= s.slot <= 5}
+        member = by_slot.get(body.target_slot)
+        ally_map = {int(k): int(v) for k, v in body.ally_slots.items() if int(v) > 0}
+        rep = recommend_picks_for_slot(
+            db=db,
+            target_slot=body.target_slot,
+            target_account_id=member.steam_account_id if member else 0,
+            target_player_name=(member.custom_name or member.persona_name) if member else f"Игрок {body.target_slot}",
+            ally_slots=ally_map,
+            enemy_hero_ids=[int(x) for x in body.enemy_hero_ids if int(x) > 0],
+            game_mode=body.game_mode,
+            top_k=5,
+        )
+        d = dataclasses.asdict(rep)
+        for rec in d.get("recommendations", []):
+            rec["hero_icon"] = hero_icon_url(rec.get("hero_internal_name", ""))
+        return d
+
+    # ------------------------------------------------------------------
+    # 6. Settings & STRATZ Sync Actions
+    # ------------------------------------------------------------------
+    @app.get("/api/settings")
+    def api_settings() -> dict[str, Any]:
+        usage = db.get_api_usage_summary()
+        lim_h = int(db.get_meta("stratz_x-ratelimit-limit-hour") or STRATZ_LIMIT_PER_HOUR)
+        rem_h = int(db.get_meta("stratz_x-ratelimit-remaining-hour") or max(0, lim_h - usage.stratz_last_hour))
+        lim_d = int(db.get_meta("stratz_x-ratelimit-limit-day") or STRATZ_LIMIT_PER_DAY)
+        rem_d = int(db.get_meta("stratz_x-ratelimit-remaining-day") or max(0, lim_d - usage.stratz_today))
+        h_cnt, i_cnt = assets.count_cached_icons()
+        return {
+            "has_token": bool(get_stratz_token()),
+            "theme": db.get_meta("ui_theme", "dark"),
+            "font_preset": db.get_meta("ui_font_preset", "onest"),
+            "limits": {
+                "hour_limit": lim_h,
+                "hour_remaining": rem_h,
+                "hour_used": usage.stratz_last_hour,
+                "day_limit": lim_d,
+                "day_remaining": rem_d,
+                "day_used": usage.stratz_today,
+                "stratz_total": usage.stratz_total,
+                "valve_today": usage.valve_today,
+                "last_error": usage.last_error,
+            },
+            "icons": {"heroes": h_cnt, "items": i_cnt},
+            "recent_logs": db.get_recent_api_logs(limit=10),
+        }
+
+    @app.post("/api/settings/token")
+    def api_save_token(body: TokenBody) -> dict[str, Any]:
+        save_stratz_token(body.token)
+        return {"ok": True, "has_token": bool(get_stratz_token())}
+
+    @app.post("/api/settings/appearance")
+    def api_save_appearance(body: AppearanceBody) -> dict[str, Any]:
+        db.set_meta("ui_theme", body.theme)
+        db.set_meta("ui_font_preset", body.font_preset)
+        return {"ok": True}
+
+    @app.post("/api/settings/check-connection")
+    def api_check_connection() -> dict[str, Any]:
+        results: list[str] = []
+        try:
+            t0 = time.perf_counter()
+            _, st, ms = ValveDatafeedClient(timeout=8.0).fetch_patches("english")
+            results.append(f"Valve Datafeed: OK (HTTP {st}, {ms or int((time.perf_counter() - t0) * 1000)} мс)")
+        except Exception as exc:
+            results.append(f"Valve Datafeed: Ошибка ({exc})")
+        token = get_stratz_token()
+        if not token:
+            results.append("STRATZ API: токен не задан")
+        else:
+            try:
+                res = StratzClient(token=token, timeout=10.0).execute_query("{ __typename }")
+                results.append(f"STRATZ GraphQL: OK (HTTP {res.status_code}, {res.duration_ms} мс)")
+            except Exception as exc:
+                results.append(f"STRATZ GraphQL: Ошибка ({exc})")
+        return {"ok": True, "summary": " · ".join(results)}
+
+    @app.post("/api/sync/matches")
+    def api_sync_matches(body: SyncMatchesBody) -> dict[str, Any]:
+        rep = sync_service.sync_team_matches(
+            target_matches=body.target_matches,
+            team_only=body.team_only,
+            min_team_players=body.min_team_players,
+            game_mode=None,
+        )
+        return dataclasses.asdict(rep)
+
+    @app.post("/api/sync/team")
+    def api_sync_team(game_mode: str = "ALL_PICK_RANKED") -> dict[str, Any]:
+        rep = sync_service.sync_team(game_mode=game_mode)
+        return dataclasses.asdict(rep)
+
+    @app.post("/api/sync/meta")
+    def api_sync_meta(
+        game_mode: str = "ALL_PICK_RANKED",
+        bracket: str = "ALL",
+        position: str = "ALL",
+    ) -> dict[str, Any]:
+        rep = sync_service.sync_meta(game_mode=game_mode, bracket_id=bracket, position_id=position)
+        return dataclasses.asdict(rep)
+
+    @app.post("/api/sync/overview-meta")
+    def api_sync_overview_meta(game_mode: str = "ALL_PICK_RANKED") -> dict[str, Any]:
+        rep = sync_service.sync_overview_role_meta(game_mode=game_mode, top_builds_per_role=5)
+        return dataclasses.asdict(rep)
+
+    @app.post("/api/sync/matchups")
+    def api_sync_matchups(body: SyncMatchupsBody) -> dict[str, Any]:
+        rep = sync_service.sync_draft_matchups(hero_ids=body.hero_ids, bracket_basic="DIVINE_IMMORTAL")
+        return dataclasses.asdict(rep)
+
+    @app.post("/api/sync/all")
+    def api_sync_all(game_mode: str = "ALL_PICK_RANKED") -> dict[str, Any]:
+        rep = sync_service.sync_all(game_mode=game_mode, include_constants=True)
+        return dataclasses.asdict(rep)
+
+    return app
+
+
+app = create_app()

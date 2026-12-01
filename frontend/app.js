@@ -1,0 +1,1531 @@
+// Dota 2 Meta & Team Tracker — Web SPA (Zero-Build ES Module)
+
+const ROLE_META = {
+  1: { name: "Carry", posId: "POSITION_1", accent: "#60a5fa" },
+  2: { name: "Mid", posId: "POSITION_2", accent: "#38bdf8" },
+  3: { name: "Offlane", posId: "POSITION_3", accent: "#f59e0b" },
+  4: { name: "Soft Support", posId: "POSITION_4", accent: "#f472b6" },
+  5: { name: "Hard Support", posId: "POSITION_5", accent: "#34d399" },
+};
+
+const LANE_SHORT = { STOMP: "В+", WIN: "В", TIE: "Н", LOSS: "П", STOMPED: "П-", UNKNOWN: "—" };
+const LANE_RU = { STOMP: "Разгром (мы)", WIN: "Победа", TIE: "Ничья", LOSS: "Поражение", STOMPED: "Разгром (враг)", UNKNOWN: "Нет данных" };
+
+const state = {
+  bootstrap: null,
+  heroesById: new Map(),
+  activeTab: "overview",
+  gameMode: "ALL_PICK_RANKED",
+  // Meta filters
+  metaBracket: "ALL",
+  metaPosition: "ALL",
+  metaView: "tierlist",
+  metaSearch: "",
+  // Team state
+  teamSelectedSid: 0,
+  teamPreviewHeroId: 0,
+  teamSearch: "",
+  // Matches state
+  matchesSubview: "list", // "list" | "analytics"
+  matchesScope: "ALL",
+  matchesSteamId: 0,
+  matchesMode: "ALL",
+  matchesLimit: 2000,
+  matchesSelectedId: 0,
+  matchesSelectedPlayerSid: 0,
+  matchesImportPreset: "500:1:2",
+  // Draft Simulator state
+  draftAllies: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 },
+  draftEnemies: [0, 0, 0, 0, 0],
+  draftRandomMode: "best_mixed",
+  draftRecSlot: 0,
+  draftRecData: null,
+};
+
+// ------------------------------------------------------------------
+// Utilities
+// ------------------------------------------------------------------
+function esc(val) {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function fmtDur(sec) {
+  const s = Math.max(0, Number(sec || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, "0")}`;
+}
+
+function fmtNum(n) {
+  return Number(n || 0).toLocaleString("ru-RU");
+}
+
+function wrColor(wr) {
+  if (wr >= 52) return { bar: "#2ea043", txt: "#56e37a" };
+  if (wr <= 47.5) return { bar: "#d9534f", txt: "#ff7b7b" };
+  return { bar: "#4d79a8", txt: "#e6edf3" };
+}
+
+function renderWrBar(wr, showDecimal = true) {
+  if (wr === null || wr === undefined) return `<span class="text-muted">—</span>`;
+  const val = Number(wr);
+  const ratio = Math.max(6, Math.min(100, ((val - 35) / 30) * 100));
+  const c = wrColor(val);
+  return `
+    <div class="wr-bar-cell">
+      <div class="wr-bar-val" style="color:${c.txt}">${showDecimal ? val.toFixed(1) : Math.round(val)}%</div>
+      <div class="wr-bar-track"><div class="wr-bar-fill" style="width:${ratio}%;background:${c.bar}"></div></div>
+    </div>`;
+}
+
+function toast(msg, kind = "ok") {
+  const host = document.getElementById("toast-container");
+  const el = document.createElement("div");
+  el.className = `toast ${kind}`;
+  el.textContent = msg;
+  host.appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+  return data;
+}
+
+function openModal(title, html) {
+  document.getElementById("modal-title").textContent = title;
+  document.getElementById("modal-body").innerHTML = html;
+  document.getElementById("modal-backdrop").classList.remove("hidden");
+}
+
+function closeModal() {
+  document.getElementById("modal-backdrop").classList.add("hidden");
+}
+
+function heroOptionsHtml(selectedId, placeholder = "— Выберите героя —") {
+  const heroes = state.bootstrap?.heroes || [];
+  let html = `<option value="0">${esc(placeholder)}</option>`;
+  for (const h of heroes) {
+    html += `<option value="${h.hero_id}" ${h.hero_id === Number(selectedId) ? "selected" : ""}>${esc(h.label)}</option>`;
+  }
+  return html;
+}
+
+// ------------------------------------------------------------------
+// Bootstrap & Navigation
+// ------------------------------------------------------------------
+async function init() {
+  const boot = await api("/api/bootstrap");
+  state.bootstrap = boot;
+  state.heroesById = new Map(boot.heroes.map((h) => [h.hero_id, h]));
+  state.gameMode = boot.selected_game_mode || "ALL_PICK_RANKED";
+
+  document.documentElement.dataset.theme = boot.theme || "dark";
+  document.documentElement.dataset.font = boot.font_preset || "onest";
+  document.getElementById("sidebar-version").textContent = `v${boot.version} Web · STRATZ & Valve`;
+  document.getElementById("topbar-sync-meta").textContent = boot.last_sync_meta ? `· Обновлено ${boot.last_sync_meta}` : "";
+  document.getElementById("token-banner").classList.toggle("hidden", !!boot.has_token);
+
+  const modeSel = document.getElementById("global-mode-select");
+  modeSel.innerHTML = boot.game_modes
+    .map((m) => `<option value="${esc(m.code)}" ${m.code === state.gameMode ? "selected" : ""}>${esc(m.label)}</option>`)
+    .join("");
+  modeSel.addEventListener("change", () => {
+    state.gameMode = modeSel.value;
+    renderActiveTab();
+  });
+
+  document.querySelectorAll(".nav-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+
+  document.getElementById("banner-open-settings").addEventListener("click", () => switchTab("settings"));
+  document.getElementById("modal-close-btn").addEventListener("click", closeModal);
+  document.getElementById("modal-backdrop").addEventListener("click", (e) => {
+    if (e.target.id === "modal-backdrop") closeModal();
+  });
+
+  document.getElementById("global-refresh-btn").addEventListener("click", async () => {
+    const btn = document.getElementById("global-refresh-btn");
+    btn.disabled = true;
+    btn.textContent = "Обновление...";
+    try {
+      const rep = await api(`/api/sync/all?game_mode=${encodeURIComponent(state.gameMode)}`, { method: "POST" });
+      toast(rep.message || "Данные обновлены!", rep.ok ? "ok" : "err");
+      await refreshBootstrap();
+      await renderActiveTab();
+    } catch (e) {
+      toast(e.message, "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Обновить данные";
+    }
+  });
+
+  await renderActiveTab();
+}
+
+async function refreshBootstrap() {
+  const boot = await api("/api/bootstrap");
+  state.bootstrap = boot;
+  state.heroesById = new Map(boot.heroes.map((h) => [h.hero_id, h]));
+  document.getElementById("token-banner").classList.toggle("hidden", !!boot.has_token);
+  document.getElementById("topbar-sync-meta").textContent = boot.last_sync_meta ? `· Обновлено ${boot.last_sync_meta}` : "";
+}
+
+function switchTab(tab) {
+  state.activeTab = tab;
+  document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  renderActiveTab();
+}
+
+async function renderActiveTab() {
+  const view = document.getElementById("main-view");
+  view.innerHTML = `<div class="loading-state">Загрузка...</div>`;
+  try {
+    if (state.activeTab === "overview") await renderOverview(view);
+    else if (state.activeTab === "meta") await renderMeta(view);
+    else if (state.activeTab === "team") await renderTeam(view);
+    else if (state.activeTab === "matches") await renderMatches(view);
+    else if (state.activeTab === "draft") await renderDraft(view);
+    else if (state.activeTab === "settings") await renderSettings(view);
+  } catch (err) {
+    view.innerHTML = `<div class="card text-red">Ошибка загрузки: ${esc(err.message)}</div>`;
+  }
+}
+
+// ------------------------------------------------------------------
+// 1. OVERVIEW
+// ------------------------------------------------------------------
+async function renderOverview(view) {
+  const data = await api(`/api/overview?game_mode=${encodeURIComponent(state.gameMode)}`);
+  const mvp = data.mvp;
+  const lm = data.last_5stack;
+  const ar = data.avg_rank;
+  const form = data.team_form;
+
+  const roleCols = [1, 2, 3, 4, 5].map((slot) => {
+    const r = ROLE_META[slot];
+    const items = data.role_meta[r.posId] || [];
+    return `
+      <div class="card" style="padding:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <span class="fw-800" style="color:${r.accent};font-size:13px;">${r.name}</span>
+          <span class="muted-label">POS ${slot}</span>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:7px;">
+          ${items.length ? items.map((h) => `
+            <div class="chip" style="padding:7px 9px;cursor:pointer;" data-open-hero="${h.hero_id}">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                <div class="hero-cell" style="font-size:12px;">
+                  <img class="hero-icon" src="${esc(h.icon)}" alt="" />
+                  <span>${esc(h.hero_name)}</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:5px;">
+                  <span class="fw-700" style="color:${wrColor(h.win_rate).txt};font-size:11.5px;">${h.win_rate.toFixed(1)}%</span>
+                  <span class="badge tier-${esc(h.tier)}">${esc(h.tier)}</span>
+                </div>
+              </div>
+              ${h.build_items?.length ? `
+                <div style="display:flex;gap:4px;margin-top:6px;">
+                  ${h.build_items.map((bi) => `<img class="item-icon" src="${esc(bi.icon)}" title="${esc(bi.item_name)} (~${bi.avg_minute}м)" alt="" />`).join("")}
+                </div>` : ""}
+            </div>
+          `).join("") : `<div class="muted-label">Нет данных — нажмите «Обновить 7k+ мету»</div>`}
+        </div>
+      </div>`;
+  }).join("");
+
+  view.innerHTML = `
+    <div class="page-header">
+      <div>
+        <div class="section-title">Обзор команды и 7k+ меты</div>
+        <div class="muted-label">Актуальный срез Immortal-меты по 5 позициям и ключевые показатели команды</div>
+      </div>
+      <div class="toolbar-row">
+        <button id="ov-sync-meta" class="btn btn-cyan">Обновить 7k+ мету</button>
+        <button id="ov-open-draft" class="btn btn-primary">Открыть Draft Simulator 9000</button>
+      </div>
+    </div>
+
+    <div class="grid-5">
+      <div class="card">
+        <div class="kpi-title">Актуальный патч</div>
+        <div class="kpi-value">${esc(data.patch.version)}</div>
+        <div class="kpi-sub">Героев в базе: ${data.patch.heroes_count}</div>
+      </div>
+      <div class="card">
+        <div class="kpi-title">MVP последних игр</div>
+        <div class="kpi-value text-gold">${mvp ? `${esc(mvp.player_name)} · ${mvp.avg_imp >= 0 ? "+" : ""}${mvp.avg_imp}` : "—"}</div>
+        <div class="kpi-sub">${mvp ? `WR ${mvp.win_rate.toFixed(0)}% · KP ${mvp.avg_kp_pct.toFixed(0)}% · ${mvp.matches} игр (${mvp.sample_tag})` : "Загрузите матчи"}</div>
+      </div>
+      <div class="card" style="cursor:pointer;" id="ov-last-match-card">
+        <div class="kpi-title">Последний матч 5-стака</div>
+        <div class="kpi-value ${lm ? (lm.is_victory ? "text-green" : "text-red") : ""}">${lm ? `${lm.is_victory ? "Победа" : "Поражение"} · ${fmtDur(lm.duration_seconds)}` : "Нет 5-стака"}</div>
+        <div class="kpi-sub">${lm ? `${esc(lm.verdict_tag)} · IMP ${lm.avg_imp >= 0 ? "+" : ""}${lm.avg_imp}` : "Загрузите матчи команды"}</div>
+      </div>
+      <div class="card">
+        <div class="kpi-title">Средний рейтинг команды</div>
+        <div class="kpi-value text-cyan">${esc(ar.medal)}</div>
+        <div class="kpi-sub">${ar.mmr ? `~${fmtNum(ar.mmr)} MMR${ar.spread ? ` · ${esc(ar.spread)}` : ""}` : "Обновите команду"}</div>
+      </div>
+      <div class="card">
+        <div class="kpi-title">Форма команды (10 игр)</div>
+        <div class="kpi-value" style="color:${wrColor(form.recent_wr).txt}">${form.recent_wr.toFixed(0)}% WR</div>
+        <div class="kpi-sub">${form.streak.map((x) => `<span style="color:${x === "W" ? "#56e37a" : "#ff7b7b"};font-weight:800;margin-right:3px;">${x}</span>`).join("")}</div>
+      </div>
+    </div>
+
+    <div class="section-title" style="margin-top:4px;">Immortal 7k+ Мета по 5 позициям</div>
+    <div class="grid-5">${roleCols}</div>
+
+    <div class="card">
+      <div class="page-header" style="margin-bottom:10px;">
+        <div class="section-title">Состав команды</div>
+        <button id="ov-manage-roster" class="btn btn-sm">Управление составом</button>
+      </div>
+      <div class="grid-5">
+        ${data.team_summaries.map((s) => `
+          <div class="chip" style="display:flex;align-items:center;gap:10px;cursor:pointer;" data-goto-team="${s.steam_account_id}">
+            ${s.avatar ? `<img class="avatar-img" src="${esc(s.avatar)}" alt="" />` : `<div class="avatar-img"></div>`}
+            <div style="min-width:0;">
+              <div class="pos-badge" style="display:inline-block;margin-bottom:3px;">POS ${s.slot} · ${esc(s.role)}</div>
+              <div class="fw-700">${esc(s.custom_name)}</div>
+              <div class="muted-label">${esc(s.rank)} · WR ${s.win_rate.toFixed(1)}%</div>
+            </div>
+          </div>
+        `).join("")}
+      </div>
+    </div>
+  `;
+
+  view.querySelector("#ov-open-draft")?.addEventListener("click", () => switchTab("draft"));
+  view.querySelector("#ov-manage-roster")?.addEventListener("click", () => openRosterModal());
+  view.querySelector("#ov-last-match-card")?.addEventListener("click", () => {
+    if (lm) { state.matchesSelectedId = lm.match_id; state.matchesSubview = "list"; switchTab("matches"); }
+  });
+  view.querySelector("#ov-sync-meta")?.addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    try {
+      const rep = await api(`/api/sync/overview-meta?game_mode=${encodeURIComponent(state.gameMode)}`, { method: "POST" });
+      toast(rep.message, rep.ok ? "ok" : "err");
+      await renderOverview(view);
+    } catch (err) { toast(err.message, "err"); }
+  });
+  view.querySelectorAll("[data-open-hero]").forEach((el) => {
+    el.addEventListener("click", () => openHeroBuildsModal(Number(el.dataset.openHero)));
+  });
+  view.querySelectorAll("[data-goto-team]").forEach((el) => {
+    el.addEventListener("click", () => { state.teamSelectedSid = Number(el.dataset.gotoTeam); switchTab("team"); });
+  });
+}
+
+// ------------------------------------------------------------------
+// 2. META & ITEM BUILDS
+// ------------------------------------------------------------------
+async function renderMeta(view) {
+  const data = await api(`/api/meta?game_mode=${encodeURIComponent(state.gameMode)}&bracket=${encodeURIComponent(state.metaBracket)}&position=${encodeURIComponent(state.metaPosition)}`);
+  const q = state.metaSearch.trim().toLowerCase();
+  const filtered = data.rows.filter((r) => !q || r.hero_name.toLowerCase().includes(q));
+
+  let contentHtml = "";
+  if (state.metaView === "tierlist") {
+    const tiers = ["S", "A", "B", "C", "D"];
+    const tColors = { S: ["#f0b429", "#0f141b"], A: ["#2ea043", "#fff"], B: ["#388bfd", "#fff"], C: ["#4b5b70", "#fff"], D: ["#c94a38", "#fff"] };
+    contentHtml = `<div style="display:flex;flex-direction:column;gap:9px;">
+      ${tiers.map((t) => {
+        const list = filtered.filter((r) => r.tier === t);
+        if (!list.length) return "";
+        const [bg, fg] = tColors[t];
+        return `
+          <div class="tier-row">
+            <div class="tier-row-label" style="background:${bg};color:${fg};">${t}</div>
+            <div class="tier-row-heroes">
+              ${list.map((r) => `
+                <div class="hero-tile" data-open-hero="${r.hero_id}" title="${esc(r.hero_name)} · WR ${r.win_rate.toFixed(1)}% · ${fmtNum(r.match_count)} игр">
+                  <img class="hero-icon" src="${esc(r.icon)}" alt="" />
+                  <div>
+                    <div class="fw-700" style="font-size:12px;">${esc(r.hero_name)}</div>
+                    <div style="font-size:11px;color:${wrColor(r.win_rate).txt};font-weight:700;">${r.win_rate.toFixed(1)}%</div>
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          </div>`;
+      }).join("")}
+    </div>`;
+  } else {
+    contentHtml = `
+      <div class="data-table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Тир</th><th>Герой</th><th>Винрейт</th><th>Тренд 3д</th><th>Пикрейт</th><th>Матчи</th></tr></thead>
+          <tbody>
+            ${filtered.map((r) => `
+              <tr data-open-hero="${r.hero_id}">
+                <td>${r.tier ? `<span class="badge tier-${esc(r.tier)}">${esc(r.tier)}</span>` : `<span class="text-muted">—</span>`}</td>
+                <td><div class="hero-cell"><img class="hero-icon" src="${esc(r.icon)}" alt="" /><span>${esc(r.hero_name)}</span></div></td>
+                <td>${renderWrBar(r.win_rate)}</td>
+                <td class="fw-700 ${r.win_rate_delta >= 0.4 ? "text-green" : r.win_rate_delta <= -0.4 ? "text-red" : "text-muted"}">${r.win_rate_delta >= 0 ? "+" : ""}${r.win_rate_delta.toFixed(1)}%</td>
+                <td>${r.pick_rate.toFixed(1)}%</td>
+                <td class="text-muted">${fmtNum(r.match_count)}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>`;
+  }
+
+  view.innerHTML = `
+    <div class="page-header">
+      <div>
+        <div class="section-title">Мета и билды (${filtered.length} героев)</div>
+        <div class="muted-label">Кликните по любому герою, чтобы открыть сборки предметов и про-билд 7k+</div>
+      </div>
+      <div class="toolbar-row">
+        <div class="pill-group">
+          <button class="pill-btn ${state.metaView === "tierlist" ? "active" : ""}" data-mview="tierlist">Тирлист</button>
+          <button class="pill-btn ${state.metaView === "table" ? "active" : ""}" data-mview="table">Таблица</button>
+        </div>
+        <button id="meta-sync-slice" class="btn btn-primary">Обновить срез</button>
+      </div>
+    </div>
+
+    <div class="card toolbar-row">
+      <div class="pill-group">
+        ${state.bootstrap.positions.map((p) => `<button class="pill-btn ${state.metaPosition === p.code ? "active" : ""}" data-mpos="${esc(p.code)}">${esc(p.label)}</button>`).join("")}
+      </div>
+      <select id="meta-bracket-sel" class="select-input">
+        ${state.bootstrap.brackets.map((b) => `<option value="${esc(b.code)}" ${b.code === state.metaBracket ? "selected" : ""}>${esc(b.label)}</option>`).join("")}
+      </select>
+      <input id="meta-search-in" class="text-input" placeholder="Поиск героя..." value="${esc(state.metaSearch)}" style="min-width:190px;margin-left:auto;" />
+    </div>
+
+    ${filtered.length ? contentHtml : `<div class="card muted-label">Нет данных для выбранного среза — нажмите «Обновить срез».</div>`}
+  `;
+
+  view.querySelectorAll("[data-mview]").forEach((b) => b.addEventListener("click", () => { state.metaView = b.dataset.mview; renderMeta(view); }));
+  view.querySelectorAll("[data-mpos]").forEach((b) => b.addEventListener("click", () => { state.metaPosition = b.dataset.mpos; renderMeta(view); }));
+  view.querySelector("#meta-bracket-sel").addEventListener("change", (e) => { state.metaBracket = e.target.value; renderMeta(view); });
+  view.querySelector("#meta-search-in").addEventListener("input", (e) => { state.metaSearch = e.target.value; renderMeta(view); });
+  view.querySelector("#meta-sync-slice").addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    try {
+      const rep = await api(`/api/sync/meta?game_mode=${encodeURIComponent(state.gameMode)}&bracket=${encodeURIComponent(state.metaBracket)}&position=${encodeURIComponent(state.metaPosition)}`, { method: "POST" });
+      toast(rep.message, rep.ok ? "ok" : "err");
+      await renderMeta(view);
+    } catch (err) { toast(err.message, "err"); }
+  });
+  view.querySelectorAll("[data-open-hero]").forEach((el) => {
+    el.addEventListener("click", () => openHeroBuildsModal(Number(el.dataset.openHero)));
+  });
+}
+
+async function openHeroBuildsModal(heroId) {
+  const h = state.heroesById.get(heroId);
+  openModal(`Сборки предметов — ${h?.label || "Герой #" + heroId}`, `<div class="loading-state">Загрузка билда...</div>`);
+  try {
+    const data = await api(`/api/meta/hero/${heroId}/builds?bracket=${encodeURIComponent(state.metaBracket)}&position=${encodeURIComponent(state.metaPosition)}`);
+    const renderStage = (title, items) => items.length ? `
+      <div class="chip">
+        <div class="fw-700 text-gold" style="margin-bottom:8px;font-size:12px;">${title}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;">
+          ${items.slice(0, 8).map((it) => `
+            <div style="display:flex;align-items:center;gap:6px;background:var(--card);border:1px solid var(--border);border-radius:6px;padding:5px 8px;">
+              <img class="item-icon" src="${esc(it.icon)}" alt="" />
+              <div>
+                <div style="font-size:12px;font-weight:600;">${esc(it.item_name)}</div>
+                <div class="muted-label" style="font-size:10.5px;">~${it.avg_minute}м · <span style="color:${wrColor(it.win_rate).txt}">${it.win_rate.toFixed(1)}%</span></div>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      </div>` : "";
+
+    const pb = data.pro_build;
+    const proHtml = pb ? `
+      <div class="chip">
+        <div class="fw-700 text-cyan" style="margin-bottom:8px;">7k+ Pro Build (${esc(pb.position_id)} · WR ${pb.win_rate.toFixed(1)}%)</div>
+        ${pb.skill_order?.length ? `
+          <div class="muted-label" style="margin-bottom:6px;">Прокачка 1–10 уровень:</div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px;">
+            ${pb.skill_order.map((sk) => `<span class="badge" style="background:#1c2736;color:#7dd3fc;border:1px solid #2b3b50;">${sk.level}: ${esc(sk.slot_key)}</span>`).join("")}
+          </div>` : ""}
+        ${pb.talents?.length ? `
+          <div class="muted-label" style="margin-bottom:6px;">Таланты:</div>
+          <div style="display:flex;flex-direction:column;gap:5px;">
+            ${pb.talents.map((t) => `
+              <div style="display:grid;grid-template-columns:1fr 42px 1fr;gap:8px;font-size:11.5px;align-items:center;">
+                <div style="text-align:right;color:${t.left.pick_rate >= t.right.pick_rate ? "#f0b429" : "#94a3b8"}">${esc(t.left.name)} (${t.left.pick_rate.toFixed(0)}%)</div>
+                <div class="badge" style="background:#233042;color:#f0b429;">${t.level}</div>
+                <div style="color:${t.right.pick_rate > t.left.pick_rate ? "#f0b429" : "#94a3b8"}">${esc(t.right.name)} (${t.right.pick_rate.toFixed(0)}%)</div>
+              </div>`).join("")}
+          </div>` : ""}
+      </div>` : "";
+
+    const bodyHtml = renderStage("Ранняя игра (Early)", data.stages.early)
+      + renderStage("Ключевые предметы (Core)", data.stages.core)
+      + renderStage("Поздняя игра (Late)", data.stages.late)
+      + proHtml;
+    document.getElementById("modal-body").innerHTML = bodyHtml || `<div class="muted-label">Для этого героя пока нет кэшированных сборок в локальной БД.</div>`;
+  } catch (err) {
+    document.getElementById("modal-body").innerHTML = `<div class="text-red">${esc(err.message)}</div>`;
+  }
+}
+
+// ------------------------------------------------------------------
+// 3. TEAM PAGE + STEAMID64 ROSTER MODAL
+// ------------------------------------------------------------------
+async function renderTeam(view) {
+  const data = await api(`/api/team?game_mode=${encodeURIComponent(state.gameMode)}`);
+  const slotted = [1, 2, 3, 4, 5].map((s) => data.slots[s]).filter(Boolean);
+  if (!state.teamSelectedSid || !slotted.some((p) => p.steam_account_id === state.teamSelectedSid)) {
+    state.teamSelectedSid = slotted[0]?.steam_account_id || 0;
+  }
+
+  let poolData = null;
+  if (state.teamSelectedSid > 0) {
+    poolData = await api(`/api/team/player/${state.teamSelectedSid}/pool?game_mode=${encodeURIComponent(state.gameMode)}`);
+  }
+
+  const selPlayer = slotted.find((p) => p.steam_account_id === state.teamSelectedSid);
+  const rows = poolData?.rows || [];
+  if (!state.teamPreviewHeroId || !rows.some((r) => r.hero_id === state.teamPreviewHeroId)) {
+    state.teamPreviewHeroId = selPlayer?.selected_hero_id || rows[0]?.hero_id || 0;
+  }
+  const preview = rows.find((r) => r.hero_id === state.teamPreviewHeroId) || rows[0];
+  const q = state.teamSearch.trim().toLowerCase();
+  const filteredRows = rows.filter((r) => !q || r.hero_name.toLowerCase().includes(q));
+
+  view.innerHTML = `
+    <div class="page-header">
+      <div>
+        <div class="section-title">Команда и подбор героев</div>
+        <div class="muted-label">Связки и оценка учитывают выбранных героев команды и историю ваших матчей · Двойной клик по карточке — состав</div>
+      </div>
+      <div class="toolbar-row">
+        <button id="team-open-roster" class="btn">Состав команды (SteamID64)</button>
+        <button id="team-sync-btn" class="btn btn-primary">Обновить команду</button>
+      </div>
+    </div>
+
+    <div class="grid-5">
+      ${[1, 2, 3, 4, 5].map((slot) => {
+        const p = data.slots[slot];
+        if (!p) {
+          return `<div class="player-card" data-open-roster-slot="${slot}" style="border-style:dashed;">
+            <div class="player-card-head"><span class="pos-badge">POS ${slot} · ${ROLE_META[slot].name}</span><span class="rank-badge">Свободно</span></div>
+            <div class="muted-label" style="margin-top:16px;">+ Нажмите, чтобы добавить игрока по SteamID64</div>
+          </div>`;
+        }
+        const isSel = p.steam_account_id === state.teamSelectedSid;
+        const expTag = p.selected_hero_matches >= 80 ? "Мейн" : p.selected_hero_matches >= 30 ? "Уверенно" : "Освоен";
+        return `
+          <div class="player-card ${isSel ? "selected" : ""}" data-select-player="${p.steam_account_id}" data-slot="${slot}">
+            <div class="player-card-head">
+              <span class="pos-badge">POS ${slot} · ${ROLE_META[slot].name}</span>
+              <span class="rank-badge">${esc(p.rank)}</span>
+            </div>
+            <div class="player-card-id">
+              ${p.avatar ? `<img class="avatar-img" src="${esc(p.avatar)}" alt="" />` : `<div class="avatar-img"></div>`}
+              <div style="min-width:0;">
+                <div class="fw-700" style="font-size:14px;">${esc(p.custom_name)}</div>
+                <div class="muted-label" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.persona_name || "")}</div>
+              </div>
+            </div>
+            <div style="font-size:12px;font-weight:700;color:${wrColor(p.win_rate).txt};">Винрейт ${p.win_rate.toFixed(1)}%</div>
+            <div class="chip" style="display:flex;align-items:center;gap:8px;padding:7px 8px;">
+              ${(p.selected_hero_icon || p.top_hero_icon) ? `<img class="hero-icon" src="${esc(p.selected_hero_icon || p.top_hero_icon)}" alt="" />` : ""}
+              <div style="min-width:0;">
+                <div class="fw-700 text-gold" style="font-size:12px;">${esc(p.selected_hero_name || "Пик не выбран")}</div>
+                <div class="muted-label" style="font-size:11px;">${p.selected_hero_id ? (p.selected_hero_wr ? `${expTag} · ${Math.round(p.selected_hero_wr)}% WR` : "Новый герой") : `Мейн: ${esc(p.top_hero_name || "—")}`}</div>
+              </div>
+            </div>
+          </div>`;
+      }).join("")}
+    </div>
+
+    ${selPlayer ? `
+      <div class="card toolbar-row">
+        <span class="fw-700">Герой для ${esc(selPlayer.custom_name)}:</span>
+        <input id="team-hero-search" class="text-input" placeholder="Поиск героя..." value="${esc(state.teamSearch)}" style="width:190px;" />
+        <select id="team-hero-select" class="select-input" style="min-width:210px;">
+          ${heroOptionsHtml(selPlayer.selected_hero_id, "— Не выбран —")}
+        </select>
+        <button id="team-clear-pick" class="btn btn-ghost" ${selPlayer.selected_hero_id ? "" : "disabled"}>Сбросить пик</button>
+        <span class="muted-label" style="margin-left:auto;">Клик по строке — разбор связок · 2× клик — выбрать в пик</span>
+      </div>
+
+      ${preview ? `
+        <div class="card" style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
+          <img class="hero-icon" style="width:62px;height:36px;" src="${esc(preview.icon)}" alt="" />
+          <div style="min-width:210px;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="fw-800" style="font-size:15px;">${esc(preview.hero_name)}</span>
+              <span class="badge" style="background:#141e2b;color:${preview.verdict_color};border:1px solid ${preview.verdict_color};">${esc(preview.verdict_label)} · ${preview.score}/100</span>
+            </div>
+            <div class="muted-label" style="margin-top:3px;">${esc(preview.experience_label)} · ${esc(preview.meta_label)}</div>
+          </div>
+          <div style="flex:1;min-width:260px;font-size:12px;color:#cbd5e1;display:flex;flex-direction:column;gap:3px;">
+            ${preview.highlights.map((h) => `<div>• ${esc(h)}</div>`).join("")}
+          </div>
+          <button id="team-pick-preview" class="btn ${preview.is_picked ? "" : "btn-cyan"}" ${preview.is_picked ? "disabled" : ""}>
+            ${preview.is_picked ? "Выбран в пик" : "Выбрать в пик"}
+          </button>
+        </div>` : ""}
+
+      <div class="data-table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Герой</th><th>Опыт</th><th>Личный WR</th><th>Связка с командой</th><th>Вердикт</th></tr></thead>
+          <tbody>
+            ${filteredRows.map((r) => `
+              <tr class="${r.hero_id === preview?.hero_id ? "selected-row" : ""}" data-pool-hero="${r.hero_id}">
+                <td><div class="hero-cell"><img class="hero-icon" src="${esc(r.icon)}" alt="" /><span style="${r.is_picked ? "color:#f0b429;" : ""}">${esc(r.hero_name)}</span></div></td>
+                <td class="text-muted">${r.match_count} игр · ${esc(r.experience_label)}</td>
+                <td>${renderWrBar(r.win_rate, false)}</td>
+                <td style="color:${r.synergy_short.startsWith("В стаке тяжело") ? "#ff7b7b" : (r.synergy_short.startsWith("Топ связка") || r.synergy_score >= 3 ? "#56e37a" : "#7dd3fc")};font-weight:600;">${esc(r.synergy_short)}</td>
+                <td class="fw-700" style="color:${r.verdict_color};">${esc(r.verdict_label)}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    ` : ""}
+  `;
+
+  view.querySelector("#team-open-roster")?.addEventListener("click", () => openRosterModal());
+  view.querySelector("#team-sync-btn")?.addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    try {
+      const rep = await api(`/api/sync/team?game_mode=${encodeURIComponent(state.gameMode)}`, { method: "POST" });
+      toast(rep.message, rep.ok ? "ok" : "err");
+      await renderTeam(view);
+    } catch (err) { toast(err.message, "err"); }
+  });
+  view.querySelectorAll("[data-open-roster-slot]").forEach((el) => {
+    el.addEventListener("click", () => openRosterModal(Number(el.dataset.openRosterSlot)));
+  });
+  view.querySelectorAll("[data-select-player]").forEach((el) => {
+    el.addEventListener("click", () => {
+      state.teamSelectedSid = Number(el.dataset.selectPlayer);
+      state.teamPreviewHeroId = 0;
+      renderTeam(view);
+    });
+    el.addEventListener("dblclick", () => openRosterModal(Number(el.dataset.slot)));
+  });
+  view.querySelector("#team-hero-search")?.addEventListener("input", (e) => { state.teamSearch = e.target.value; renderTeam(view); });
+  view.querySelector("#team-hero-select")?.addEventListener("change", async (e) => {
+    await api(`/api/team/member/${state.teamSelectedSid}/hero`, { method: "PATCH", body: JSON.stringify({ hero_id: Number(e.target.value) }) });
+    await refreshBootstrap();
+    renderTeam(view);
+  });
+  view.querySelector("#team-clear-pick")?.addEventListener("click", async () => {
+    await api(`/api/team/member/${state.teamSelectedSid}/hero`, { method: "PATCH", body: JSON.stringify({ hero_id: 0 }) });
+    await refreshBootstrap();
+    renderTeam(view);
+  });
+  view.querySelector("#team-pick-preview")?.addEventListener("click", async () => {
+    await api(`/api/team/member/${state.teamSelectedSid}/hero`, { method: "PATCH", body: JSON.stringify({ hero_id: preview.hero_id }) });
+    await refreshBootstrap();
+    renderTeam(view);
+  });
+  view.querySelectorAll("[data-pool-hero]").forEach((tr) => {
+    tr.addEventListener("click", () => {
+      state.teamPreviewHeroId = Number(tr.dataset.poolHero);
+      renderTeam(view);
+    });
+    tr.addEventListener("dblclick", async () => {
+      await api(`/api/team/member/${state.teamSelectedSid}/hero`, { method: "PATCH", body: JSON.stringify({ hero_id: Number(tr.dataset.poolHero) }) });
+      await refreshBootstrap();
+      renderTeam(view);
+    });
+  });
+}
+
+async function openRosterModal(prefillSlot = 1) {
+  await refreshBootstrap();
+  const roster = state.bootstrap.roster || [];
+  const slotOpts = (cur) => [1, 2, 3, 4, 5].map((s) => `<option value="${s}" ${cur === s ? "selected" : ""}>POS ${s} · ${ROLE_META[s].name}</option>`).join("") + `<option value="0" ${cur === 0 ? "selected" : ""}>Запас</option>`;
+
+  openModal("Управление составом команды (SteamID64 / Позиции / Имена)", `
+    <div class="muted-label">Добавляйте игроков по SteamID64 (7656119...), Friend ID или ссылке STRATZ / Dotabuff. Смена позиции автоматически меняет занятые слоты местами.</div>
+    <form id="roster-add-form" class="chip" style="display:grid;grid-template-columns:180px 1fr 160px auto;gap:8px;align-items:center;">
+      <select name="slot" class="select-input">${slotOpts(prefillSlot)}</select>
+      <input name="steam_id" class="text-input" placeholder="SteamID64, Friend ID или ссылка STRATZ/Dotabuff..." required />
+      <input name="custom_name" class="text-input" placeholder="Имя / псевдоним..." />
+      <button type="submit" class="btn btn-primary">Сохранить</button>
+    </form>
+    <div class="data-table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Позиция (swap)</th><th>Имя игрока</th><th>SteamID64</th><th>Friend ID</th><th></th></tr></thead>
+        <tbody>
+          ${roster.map((m) => `
+            <tr>
+              <td>
+                <select class="select-input" data-roster-slot="${m.steam_account_id}" style="padding:4px 8px;">${slotOpts(m.slot)}</select>
+              </td>
+              <td>
+                <input class="text-input" data-roster-name="${m.steam_account_id}" value="${esc(m.custom_name)}" style="padding:4px 8px;width:100%;" />
+              </td>
+              <td class="text-muted">${esc(m.steam_id64)}</td>
+              <td class="text-muted">${m.steam_account_id}</td>
+              <td><button class="btn btn-sm btn-rose" data-roster-del="${m.steam_account_id}">Удалить</button></td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  `);
+
+  document.getElementById("roster-add-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api("/api/team/member", {
+        method: "POST",
+        body: JSON.stringify({
+          slot: Number(fd.get("slot")),
+          steam_id: String(fd.get("steam_id")),
+          custom_name: String(fd.get("custom_name") || ""),
+        }),
+      });
+      toast("Игрок сохранён в составе!");
+      await openRosterModal(prefillSlot);
+      if (state.activeTab === "team" || state.activeTab === "draft") renderActiveTab();
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  document.querySelectorAll("[data-roster-slot]").forEach((sel) => {
+    sel.addEventListener("change", async () => {
+      await api(`/api/team/member/${sel.dataset.rosterSlot}/slot`, {
+        method: "PATCH",
+        body: JSON.stringify({ slot: Number(sel.value), swap: true }),
+      });
+      toast("Позиции обновлены!");
+      await openRosterModal(prefillSlot);
+      if (state.activeTab === "team" || state.activeTab === "draft") renderActiveTab();
+    });
+  });
+
+  document.querySelectorAll("[data-roster-name]").forEach((inp) => {
+    inp.addEventListener("change", async () => {
+      if (!inp.value.trim()) return;
+      await api(`/api/team/member/${inp.dataset.rosterName}/rename`, {
+        method: "PATCH",
+        body: JSON.stringify({ custom_name: inp.value.trim() }),
+      });
+      toast("Имя обновлено!");
+      await refreshBootstrap();
+      if (state.activeTab === "team" || state.activeTab === "draft") renderActiveTab();
+    });
+  });
+
+  document.querySelectorAll("[data-roster-del]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!confirm("Удалить игрока из состава команды?")) return;
+      await api(`/api/team/member/${btn.dataset.rosterDel}`, { method: "DELETE" });
+      toast("Игрок удалён.");
+      await openRosterModal(prefillSlot);
+      if (state.activeTab === "team" || state.activeTab === "draft") renderActiveTab();
+    });
+  });
+}
+
+// ------------------------------------------------------------------
+// 4. MATCHES & TEAM ERRORS
+// ------------------------------------------------------------------
+function buildNwSvg(nwLeads, xpLeads) {
+  if (!nwLeads?.length) return `<div class="muted-label" style="padding:20px;text-align:center;">Нет графика преимуществ для этого матча</div>`;
+  const w = 620, h = 170, pad = 20;
+  const maxVal = Math.max(5000, ...nwLeads.map(Math.abs), ...(xpLeads || []).map(Math.abs));
+  const stepX = (w - pad * 2) / Math.max(1, nwLeads.length - 1);
+  const midY = h / 2;
+  const toY = (v) => midY - (v / maxVal) * (midY - 14);
+  const pts = (arr) => arr.map((v, i) => `${(pad + i * stepX).toFixed(1)},${toY(v).toFixed(1)}`).join(" ");
+  const nwPts = pts(nwLeads);
+  const xpPts = xpLeads?.length === nwLeads.length ? pts(xpLeads) : "";
+  const lastNw = nwLeads[nwLeads.length - 1] || 0;
+  return `
+    <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:175px;background:#0e141c;border:1px solid #202c3d;border-radius:8px;">
+      <line x1="${pad}" y1="${midY}" x2="${w - pad}" y2="${midY}" stroke="#334155" stroke-dasharray="4 4" />
+      <text x="6" y="16" fill="#64748b" font-size="10">+${Math.round(maxVal / 1000)}k</text>
+      <text x="6" y="${h - 6}" fill="#64748b" font-size="10">-${Math.round(maxVal / 1000)}k</text>
+      ${xpPts ? `<polyline fill="none" stroke="#38bdf8" stroke-width="1.5" stroke-opacity="0.7" points="${xpPts}" />` : ""}
+      <polyline fill="none" stroke="${lastNw >= 0 ? "#56e37a" : "#ff7b7b"}" stroke-width="2.4" points="${nwPts}" />
+    </svg>`;
+}
+
+async function renderMatches(view) {
+  const qs = `scope=${encodeURIComponent(state.matchesScope)}&steam_id=${state.matchesSteamId}&game_mode=${encodeURIComponent(state.matchesMode)}&limit=${state.matchesLimit}`;
+  const listData = await api(`/api/matches?${qs}`);
+
+  const roster = state.bootstrap.roster || [];
+  const scopeVal = state.matchesScope === "PLAYER" ? `PLAYER:${state.matchesSteamId}` : state.matchesScope;
+  const shownTxt = listData.shown < listData.total_in_db
+    ? `Показано: ${listData.shown} (в БД: ${listData.total_in_db})`
+    : `Матчей в БД: ${listData.shown}`;
+
+  let bodyHtml = "";
+  if (state.matchesSubview === "list") {
+    if (!state.matchesSelectedId || !listData.matches.some((m) => m.match_id === state.matchesSelectedId)) {
+      state.matchesSelectedId = listData.matches[0]?.match_id || 0;
+    }
+    const detail = state.matchesSelectedId ? await api(`/api/matches/${state.matchesSelectedId}`) : null;
+    bodyHtml = `
+      <div class="matches-split">
+        <div class="data-table-wrap" style="max-height:72vh;overflow-y:auto;">
+          <table class="data-table">
+            <thead><tr><th>Итог</th><th>Кто играл</th><th>Вердикт</th><th>Линии</th><th>Длит.</th></tr></thead>
+            <tbody>
+              ${listData.matches.map((m) => `
+                <tr class="${m.match_id === state.matchesSelectedId ? "selected-row" : ""}" data-match-id="${m.match_id}">
+                  <td class="fw-800 ${m.is_victory ? "text-green" : "text-red"}">${m.is_victory ? "WIN" : "LOSS"}</td>
+                  <td style="max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(m.who_played)}">${m.stack_size >= 2 ? `(${m.stack_size}) ` : ""}${esc(m.who_played)}</td>
+                  <td style="font-size:11.5px;">${esc(m.verdict_tag)}</td>
+                  <td style="white-space:nowrap;">
+                    <span class="lane-pill lp-${m.lanes.easy}" title="Easy: ${LANE_RU[m.lanes.easy]}">${LANE_SHORT[m.lanes.easy]}</span>
+                    <span class="lane-pill lp-${m.lanes.mid}" title="Mid: ${LANE_RU[m.lanes.mid]}">${LANE_SHORT[m.lanes.mid]}</span>
+                    <span class="lane-pill lp-${m.lanes.hard}" title="Hard: ${LANE_RU[m.lanes.hard]}">${LANE_SHORT[m.lanes.hard]}</span>
+                  </td>
+                  <td class="text-muted">${fmtDur(m.duration_seconds)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+          ${detail ? `
+            <div class="page-header">
+              <div>
+                <div class="section-title" style="color:${detail.is_victory ? "#56e37a" : "#ff7b7b"};">
+                  ${detail.is_victory ? "ПОБЕДА" : "ПОРАЖЕНИЕ"} · ${esc(detail.report.verdict_tag)}
+                </div>
+                <div class="muted-label">Матч #${detail.match_id} · ${detail.team_is_radiant ? "Свет (Radiant)" : "Тьма (Dire)"} · ${fmtDur(detail.duration_seconds)} · ${esc(detail.actual_rank)} · ${esc(detail.report.verdict_reason)}</div>
+              </div>
+              ${detail.draft_wr_pct ? `<div class="chip" style="text-align:center;padding:6px 12px;"><div class="muted-label">Драфт</div><div class="fw-800 text-green">${detail.draft_wr_pct.toFixed(0)}%</div></div>` : ""}
+            </div>
+
+            <div class="match-5v5">
+              ${detail.allies.map((p) => `
+                <div class="match-p-col ${p.is_our_stack ? "our-stack" : ""}">
+                  <img class="hero-icon" style="width:100%;height:34px;" src="${esc(p.hero_icon)}" alt="" />
+                  <div class="fw-700">${esc(p.alias_name)}</div>
+                  <div>${p.kills}/${p.deaths}/${p.assists}</div>
+                  <div class="${p.imp >= 0 ? "text-green" : "text-red"} fw-700">IMP ${p.imp >= 0 ? "+" : ""}${p.imp}</div>
+                  ${p.award === "MVP" ? `<span class="mvp-tag">MVP</span>` : ""}
+                  <div style="display:flex;flex-wrap:wrap;gap:2px;justify-content:center;margin-top:2px;">
+                    ${p.items.slice(0, 6).map((it) => `<img class="item-icon" style="width:20px;height:15px;" src="${esc(it.icon)}" alt="" />`).join("")}
+                  </div>
+                </div>
+              `).join("")}
+              <div style="display:flex;align-items:center;justify-content:center;font-weight:800;color:var(--muted);">VS</div>
+              ${detail.enemies.map((p) => `
+                <div class="match-p-col">
+                  <img class="hero-icon" style="width:100%;height:34px;" src="${esc(p.hero_icon)}" alt="" />
+                  <div class="fw-700" style="overflow:hidden;text-overflow:ellipsis;max-width:80px;white-space:nowrap;">${esc(p.persona_name || p.alias_name)}</div>
+                  <div>${p.kills}/${p.deaths}/${p.assists}</div>
+                  <div class="${p.imp >= 0 ? "text-green" : "text-red"}">IMP ${p.imp >= 0 ? "+" : ""}${p.imp}</div>
+                </div>
+              `).join("")}
+            </div>
+
+            <div class="grid-3">
+              <div class="chip"><span class="muted-label">Easy Lane (Pos 1+5):</span> <span class="fw-700">${LANE_RU[detail.lanes.easy]}</span></div>
+              <div class="chip"><span class="muted-label">Mid Lane (Pos 2):</span> <span class="fw-700">${LANE_RU[detail.lanes.mid]}</span></div>
+              <div class="chip"><span class="muted-label">Hard Lane (Pos 3+4):</span> <span class="fw-700">${LANE_RU[detail.lanes.hard]}</span></div>
+            </div>
+
+            ${buildNwSvg(detail.nw_leads, detail.xp_leads)}
+
+            <div class="grid-4">
+              ${detail.report.stages.map((st) => `
+                <div class="chip" style="border-left:3px solid ${st.status === "good" ? "#2ea043" : st.status === "bad" ? "#dc3545" : "#475569"};">
+                  <div class="muted-label">${esc(st.name)}</div>
+                  <div class="fw-800">${esc(st.summary)}</div>
+                </div>
+              `).join("")}
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:5px;">
+              ${detail.report.mistakes.map((mk) => `
+                <div class="chip" style="padding:7px 10px;font-size:12px;">
+                  <span class="badge" style="background:${mk.severity === "high" ? "#3b171b" : "#1f2a38"};color:${mk.severity === "high" ? "#ff7b7b" : "#f0b429"};margin-right:8px;">${esc(mk.category)}</span>
+                  <span>${esc(mk.text)}</span>
+                </div>
+              `).join("")}
+            </div>
+          ` : `<div class="muted-label">Выберите матч слева.</div>`}
+        </div>
+      </div>`;
+  } else {
+    const anData = await api(`/api/matches/analytics/team?${qs}`);
+    const an = anData.analytics;
+    const hyp = anData.factors;
+    const profiles = an.player_profiles || [];
+    if (!state.matchesSelectedPlayerSid || !profiles.some((p) => p.steam_account_id === state.matchesSelectedPlayerSid)) {
+      state.matchesSelectedPlayerSid = profiles[0]?.steam_account_id || 0;
+    }
+    const selProf = profiles.find((p) => p.steam_account_id === state.matchesSelectedPlayerSid) || profiles[0];
+    const throwPct = an.losses ? Math.round((an.throw_count / an.losses) * 100) : 0;
+
+    bodyHtml = `
+      <div class="grid-4">
+        <div class="card"><div class="kpi-title">Винрейт выборки</div><div class="kpi-value" style="color:${wrColor(an.win_rate).txt}">${an.win_rate.toFixed(1)}%</div><div class="kpi-sub">${an.wins}В – ${an.losses}П (${an.total_matches} игр)</div></div>
+        <div class="card"><div class="kpi-title">Винрейт 5-стака</div><div class="kpi-value text-cyan">${an.five_stack_matches ? an.five_stack_wr.toFixed(1) + "%" : "—"}</div><div class="kpi-sub">5-стак: ${an.five_stack_matches} · Пати 2–4: ${an.party_small_matches} (${an.party_small_wr.toFixed(0)}%)</div></div>
+        <div class="card"><div class="kpi-title">Сливы перевеса (Throw)</div><div class="kpi-value text-red">${an.throw_count} (${throwPct}%)</div><div class="kpi-sub">Из ${an.losses} поражений · Камбэков: ${an.comeback_count}</div></div>
+        <div class="card"><div class="kpi-title">Урон по вышкам (Поб / Пор)</div><div class="kpi-value text-gold">${(an.avg_tower_dmg_wins / 1000).toFixed(1)}k vs ${(an.avg_tower_dmg_losses / 1000).toFixed(1)}k</div><div class="kpi-sub">Средний урон команды по строениям</div></div>
+      </div>
+
+      <div class="grid-2-asym">
+        <div class="card" style="display:flex;flex-direction:column;gap:8px;">
+          <div class="section-title">Куда уходят поражения (${an.losses})</div>
+          ${an.loss_reasons.map(([tag, cnt, pct]) => `
+            <div>
+              <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:3px;">
+                <span>${esc(tag)}</span><span class="muted-label">${cnt} игр (${pct.toFixed(0)}%)</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, pct * 1.4)}%;background:#ff6b6b;"></div></div>
+            </div>
+          `).join("")}
+          ${an.duo_stats?.length ? `
+            <div style="border-top:1px solid var(--border-soft);padding-top:8px;margin-top:4px;">
+              <div class="fw-700 text-cyan" style="font-size:12px;margin-bottom:5px;">Связки игроков (Дуо WR)</div>
+              ${an.duo_stats.map(([pair, mc, pwr]) => `
+                <div style="display:flex;justify-content:space-between;font-size:12px;padding:2px 0;">
+                  <span>${esc(pair)}</span>
+                  <span class="fw-700" style="color:${pwr >= 55 ? "#56e37a" : pwr < 45 ? "#ff7b7b" : "#f0b429"}">${pwr.toFixed(0)}% (${mc} игр)</span>
+                </div>
+              `).join("")}
+            </div>` : ""}
+        </div>
+
+        <div class="card" style="display:flex;flex-direction:column;gap:8px;">
+          <div class="page-header">
+            <div class="section-title">Точки роста каждого игрока команды</div>
+            <span class="muted-label">Клик по игроку → тир-лист ошибок и ориентиры роли</span>
+          </div>
+          <div class="data-table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Игрок</th><th>Роль</th><th>Игры</th><th>WR %</th><th>IMP</th><th>Смерти</th><th>KP %</th><th>Главная точка роста</th></tr></thead>
+              <tbody>
+                ${profiles.map((p) => `
+                  <tr class="${p.steam_account_id === selProf?.steam_account_id ? "selected-row" : ""}" data-an-player="${p.steam_account_id}">
+                    <td class="fw-700">${esc(p.player_name)}</td>
+                    <td class="text-cyan">${esc(p.main_role_label)}</td>
+                    <td>${p.matches}</td>
+                    <td class="fw-700" style="color:${wrColor(p.win_rate).txt}">${p.win_rate.toFixed(0)}%</td>
+                    <td class="fw-700 ${p.avg_imp >= 0 ? "text-green" : "text-red"}">${p.avg_imp >= 0 ? "+" : ""}${p.avg_imp.toFixed(1)}</td>
+                    <td>${p.avg_deaths.toFixed(1)}</td>
+                    <td>${p.avg_kp_pct.toFixed(0)}%</td>
+                    <td class="fw-700 ${p.top_mistake.startsWith("[S]") ? "text-red" : p.top_mistake === "Стабильная игра" ? "text-green" : "text-gold"}">${esc(p.top_mistake)}</td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      ${selProf ? `
+        <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+          <div class="page-header">
+            <div class="section-title">Разбор игрока: ${esc(selProf.player_name)} · ${esc(selProf.main_role_label)}</div>
+            <span class="muted-label">${selProf.matches} игр (${selProf.wins}В – ${selProf.matches - selProf.wins}П · WR ${selProf.win_rate.toFixed(1)}%) · Нормы учитывают позицию в каждом матче</span>
+          </div>
+          <div class="grid-5">
+            ${selProf.metric_comparisons.map((mc) => `
+              <div class="chip">
+                <div class="muted-label">${esc(mc.label)}</div>
+                <div class="fw-800" style="font-size:16px;color:${mc.status === "good" ? "#56e37a" : mc.status === "bad" ? "#ff7b7b" : "var(--text-strong)"};">${esc(mc.player_value)}</div>
+                <div class="muted-label" style="font-size:11px;">${esc(mc.benchmark_text)}</div>
+              </div>
+            `).join("")}
+          </div>
+          <div class="fw-700" style="font-size:12.5px;margin-top:2px;">Тир-лист самых частых ошибок и точек роста</div>
+          <div style="display:flex;flex-direction:column;gap:7px;">
+            ${selProf.error_tier_list.length ? selProf.error_tier_list.map((ti) => `
+              <div class="err-row t-${esc(ti.tier)}">
+                <span class="badge err-tier-${esc(ti.tier)}">${esc(ti.tier)}</span>
+                <div style="flex:1;">
+                  <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                    <span class="fw-700">${esc(ti.category)}</span>
+                    <span class="muted-label">${ti.rate_pct.toFixed(0)}% игр (${ti.count} из ${ti.eligible_matches})</span>
+                    ${ti.delta_wr !== null ? `<span class="fw-700" style="color:${ti.delta_wr <= -15 ? "#ff7b7b" : "#f0b429"};font-size:11.5px;">Винрейт: ${ti.wr_without_error?.toFixed(0)}% → ${ti.wr_with_error?.toFixed(0)}% (${ti.delta_wr >= 0 ? "+" : ""}${ti.delta_wr.toFixed(0)}%)</span>` : ""}
+                  </div>
+                  <div class="muted-label" style="margin-top:2px;">${esc(ti.evidence_text)}</div>
+                </div>
+              </div>
+            `).join("") : `<div class="text-green fw-700">Системных провалов для роли ${esc(selProf.main_role_label)} не выявлено!</div>`}
+          </div>
+        </div>` : ""}
+
+      ${hyp.lane_summary?.length ? `
+        <div class="card">
+          <div class="page-header" style="margin-bottom:10px;">
+            <div class="section-title">Статистика линий команды (с учётом стороны Radiant / Dire)</div>
+            <span class="muted-label">Easy Lane = Pos 1 + 5 · Mid Lane = Pos 2 · Hard Lane = Pos 3 + 4</span>
+          </div>
+          <div class="grid-3">
+            ${hyp.lane_summary.map((ls) => `
+              <div class="chip">
+                <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
+                  <span class="fw-700">${esc(ls.lane_label)}</span>
+                  <span class="fw-800" style="color:${ls.lane_win_pct >= 50 ? "#56e37a" : ls.lane_win_pct < 35 ? "#ff7b7b" : "#f0b429"}">${ls.lane_win_pct.toFixed(0)}% побед линии</span>
+                </div>
+                <div class="muted-label">Линия: ${ls.lane_won}В – ${ls.lane_tied}Н – ${ls.lane_lost}П (всего ${ls.games} игр)</div>
+                <div style="font-size:11.5px;margin-top:4px;font-weight:600;">Выиграли линию → WR матча ${ls.match_wr_when_won?.toFixed(0) ?? "—"}% · Проиграли → ${ls.match_wr_when_lost?.toFixed(0) ?? "—"}%</div>
+              </div>
+            `).join("")}
+          </div>
+        </div>` : ""}
+
+      <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="page-header">
+          <div class="section-title">Что реально влияет на победы и поражения</div>
+          <span class="muted-label">Выборка: ${hyp.sample_matches} игр (${hyp.wins}В – ${hyp.losses}П)</span>
+        </div>
+        <div class="fw-700 text-green">${esc(hyp.headline)}</div>
+        ${hyp.takeaways?.length ? `
+          <div class="grid-3">
+            ${hyp.takeaways.map(([lvl, head, body]) => `
+              <div class="takeaway-${esc(lvl)}">
+                <div class="fw-800" style="font-size:12.5px;margin-bottom:4px;color:${lvl === "danger" ? "#ff7b7b" : lvl === "good" ? "#56e37a" : lvl === "warn" ? "#f0b429" : "#94a3b8"}">${esc(head)}</div>
+                <div style="font-size:11.5px;">${esc(body)}</div>
+              </div>
+            `).join("")}
+          </div>` : ""}
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Что проверяем</th><th>Когда фактор есть / Поб.</th><th>Без фактора / Пор.</th><th>Влияние</th><th>Уверенность (p / q)</th><th>Вердикт</th></tr></thead>
+            <tbody>
+              ${(hyp.rows || []).map((r) => `
+                <tr title="${esc(r.plain_explanation)}">
+                  <td style="color:${r.status === "significant" ? "var(--text-strong)" : r.status === "nominal" ? "#fde68a" : "var(--muted)"}">${esc(r.factor_name)}</td>
+                  <td>${esc(r.group_a_label)}</td>
+                  <td>${esc(r.group_b_label)}</td>
+                  <td class="fw-700" style="color:${r.effect_value <= -20 ? "#ff7b7b" : r.effect_value >= 0.35 || r.effect_value >= 20 ? "#56e37a" : "var(--text)"}">${esc(r.effect_label)}</td>
+                  <td style="color:${r.status === "significant" ? "#56e37a" : r.status === "nominal" ? "#f0b429" : "#64748b"}">${r.confidence_pct}% (p=${r.p_value.toFixed(3)}, q=${r.q_value.toFixed(3)})</td>
+                  <td class="fw-700" style="color:${r.status === "significant" ? "#56e37a" : r.status === "nominal" ? "#f0b429" : "#64748b"}">${esc(r.verdict_text)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  }
+
+  const presetParts = state.matchesImportPreset.split(":").map(Number);
+  view.innerHTML = `
+    <div class="page-header">
+      <div>
+        <div class="section-title">Матчи и разбор игр команды</div>
+        <div class="muted-label">${shownTxt} · Побед: ${listData.wins} (${listData.win_rate.toFixed(1)}%) · Пати: ${listData.party_count} · Обновлено: ${esc(listData.last_sync)}</div>
+      </div>
+      <div class="toolbar-row">
+        <div class="pill-group">
+          <button class="pill-btn ${state.matchesSubview === "list" ? "active" : ""}" data-msub="list">Разбор матчей</button>
+          <button class="pill-btn ${state.matchesSubview === "analytics" ? "active" : ""}" data-msub="analytics">Ошибки команды</button>
+        </div>
+        <select id="m-import-preset" class="select-input">
+          <option value="500:1:2" ${state.matchesImportPreset === "500:1:2" ? "selected" : ""}>500 матчей · команда</option>
+          <option value="100:1:2" ${state.matchesImportPreset === "100:1:2" ? "selected" : ""}>100 матчей · команда</option>
+          <option value="250:1:2" ${state.matchesImportPreset === "250:1:2" ? "selected" : ""}>250 матчей · команда</option>
+          <option value="1000:1:2" ${state.matchesImportPreset === "1000:1:2" ? "selected" : ""}>1000 матчей · команда</option>
+          <option value="200:1:5" ${state.matchesImportPreset === "200:1:5" ? "selected" : ""}>200 матчей · 5-стак</option>
+          <option value="30:0:1" ${state.matchesImportPreset === "30:0:1" ? "selected" : ""}>30 свежих · все игры</option>
+        </select>
+        <button id="m-sync-btn" class="btn btn-primary">Загрузить ${presetParts[0]} матчей</button>
+      </div>
+    </div>
+
+    <div class="card toolbar-row">
+      <label class="muted-label">Игрок:</label>
+      <select id="m-scope-sel" class="select-input">
+        <option value="ALL" ${scopeVal === "ALL" ? "selected" : ""}>Вся команда</option>
+        <option value="PARTY" ${scopeVal === "PARTY" ? "selected" : ""}>Только пати (2+ своих)</option>
+        <option value="STACK5" ${scopeVal === "STACK5" ? "selected" : ""}>Строго 5-стак (5 своих)</option>
+        ${roster.map((r) => `<option value="PLAYER:${r.steam_account_id}" ${scopeVal === `PLAYER:${r.steam_account_id}` ? "selected" : ""}>${r.slot ? `POS ${r.slot} · ` : ""}${esc(r.custom_name)}</option>`).join("")}
+      </select>
+      <label class="muted-label">Режим:</label>
+      <select id="m-mode-sel" class="select-input">
+        <option value="ALL" ${state.matchesMode === "ALL" ? "selected" : ""}>Все режимы</option>
+        ${state.bootstrap.game_modes.map((g) => `<option value="${esc(g.code)}" ${state.matchesMode === g.code ? "selected" : ""}>${esc(g.label)}</option>`).join("")}
+      </select>
+      <label class="muted-label">Выборка:</label>
+      <select id="m-limit-sel" class="select-input">
+        ${[[2000, "Все в БД"], [30, "Последние 30"], [50, "Последние 50"], [100, "Последние 100"], [200, "Последние 200"], [250, "Последние 250"], [500, "Последние 500"]].map(([v, l]) => `<option value="${v}" ${state.matchesLimit === v ? "selected" : ""}>${l}</option>`).join("")}
+      </select>
+    </div>
+
+    ${bodyHtml}
+  `;
+
+  view.querySelectorAll("[data-msub]").forEach((b) => b.addEventListener("click", () => { state.matchesSubview = b.dataset.msub; renderMatches(view); }));
+  view.querySelector("#m-scope-sel").addEventListener("change", (e) => {
+    const v = e.target.value;
+    if (v.startsWith("PLAYER:")) { state.matchesScope = "PLAYER"; state.matchesSteamId = Number(v.split(":")[1]); }
+    else { state.matchesScope = v; state.matchesSteamId = 0; }
+    renderMatches(view);
+  });
+  view.querySelector("#m-mode-sel").addEventListener("change", (e) => { state.matchesMode = e.target.value; renderMatches(view); });
+  view.querySelector("#m-limit-sel").addEventListener("change", (e) => { state.matchesLimit = Number(e.target.value); renderMatches(view); });
+  view.querySelector("#m-import-preset").addEventListener("change", (e) => {
+    state.matchesImportPreset = e.target.value;
+    const n = Number(e.target.value.split(":")[0]);
+    view.querySelector("#m-sync-btn").textContent = `Загрузить ${n} матчей`;
+  });
+  view.querySelector("#m-sync-btn").addEventListener("click", async (e) => {
+    const [target, teamOnly, minPl] = state.matchesImportPreset.split(":").map(Number);
+    state.matchesLimit = target;
+    if (teamOnly && minPl >= 5) state.matchesScope = "STACK5";
+    e.target.disabled = true;
+    e.target.textContent = "Загрузка...";
+    try {
+      const rep = await api("/api/sync/matches", {
+        method: "POST",
+        body: JSON.stringify({ target_matches: target, team_only: !!teamOnly, min_team_players: minPl }),
+      });
+      toast(rep.message, rep.ok ? "ok" : "err");
+      await renderMatches(view);
+    } catch (err) { toast(err.message, "err"); }
+  });
+  view.querySelectorAll("[data-match-id]").forEach((tr) => {
+    tr.addEventListener("click", () => { state.matchesSelectedId = Number(tr.dataset.matchId); renderMatches(view); });
+  });
+  view.querySelectorAll("[data-an-player]").forEach((tr) => {
+    tr.addEventListener("click", () => { state.matchesSelectedPlayerSid = Number(tr.dataset.anPlayer); renderMatches(view); });
+  });
+}
+
+// ------------------------------------------------------------------
+// 5. DRAFT SIMULATOR 9000
+// ------------------------------------------------------------------
+async function renderDraft(view) {
+  const roster = state.bootstrap.roster || [];
+  const bySlot = new Map(roster.filter((m) => m.slot >= 1 && m.slot <= 5).map((m) => [m.slot, m]));
+
+  // Auto-seed from team picks if completely empty
+  const hasAny = Object.values(state.draftAllies).some((v) => v > 0);
+  if (!hasAny) {
+    for (let s = 1; s <= 5; s++) {
+      const m = bySlot.get(s);
+      if (m?.selected_hero_id) state.draftAllies[s] = m.selected_hero_id;
+    }
+  }
+
+  const evalRes = await api("/api/draft/evaluate", {
+    method: "POST",
+    body: JSON.stringify({
+      game_mode: state.gameMode,
+      ally_slots: state.draftAllies,
+      enemy_hero_ids: state.draftEnemies.filter((x) => x > 0),
+    }),
+  });
+  const ev = evalRes.empty ? null : evalRes.evaluation;
+  const pred = evalRes.prediction;
+  const perHeroBySlot = new Map((ev?.pick_reports || []).map((x) => [x.slot, x]));
+
+  const playerOpts = (slot) => {
+    const curSid = bySlot.get(slot)?.steam_account_id || 0;
+    return roster.map((m) => {
+      const tag = m.slot === slot ? m.custom_name : (m.slot ? `${m.custom_name} (${ROLE_META[m.slot].name})` : `${m.custom_name} (Запас)`);
+      return `<option value="${m.steam_account_id}" ${m.steam_account_id === curSid ? "selected" : ""}>${esc(tag)}</option>`;
+    }).join("") + `<option value="0" ${curSid === 0 ? "selected" : ""}>— Свободный слот —</option>`;
+  };
+
+  view.innerHTML = `
+    <div class="page-header">
+      <div>
+        <div class="section-title" style="color:#fb7185;">Draft Simulator 9000</div>
+        <div class="muted-label">Оценка драфта по личному пулу, синергиям, стадиям игры, Рошану и прогнозу победы P(Win)</div>
+      </div>
+      <button id="d-sync-matchups" class="btn btn-primary">Загрузить синергии (1 запрос)</button>
+    </div>
+
+    <div class="toolbar-row">
+      <span class="muted-label">Критерий рандома:</span>
+      <select id="d-rand-mode" class="select-input">
+        ${state.bootstrap.random_modes.map((rm) => `<option value="${esc(rm.code)}" ${rm.code === state.draftRandomMode ? "selected" : ""}>${esc(rm.label)}</option>`).join("")}
+      </select>
+      <button id="d-rand-allies" class="btn btn-cyan">Рандом драфт</button>
+      <button id="d-recommend-btn" class="btn" style="background:#24183d;color:#d8b4fe;border-color:#8b5cf6;">Подобрать пик</button>
+      <div style="margin-left:auto;display:flex;gap:8px;">
+        <button id="d-open-roster" class="btn">Состав команды</button>
+        <button id="d-clear" class="btn btn-ghost">Очистить</button>
+      </div>
+    </div>
+
+    <!-- 5 Ally Cards -->
+    <div class="grid-5">
+      ${[1, 2, 3, 4, 5].map((slot) => {
+        const r = ROLE_META[slot];
+        const m = bySlot.get(slot);
+        const hid = Number(state.draftAllies[slot] || 0);
+        const h = state.heroesById.get(hid);
+        const sp = perHeroBySlot.get(slot);
+        return `
+          <div class="draft-slot">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+              <div style="min-width:0;flex:1;">
+                <div style="font-size:11px;font-weight:800;color:${r.accent};">${r.name}</div>
+                <select class="select-input" data-draft-player="${slot}" style="width:100%;padding:2px 6px;margin-top:2px;font-weight:700;">
+                  ${playerOpts(slot)}
+                </select>
+              </div>
+              <button class="btn btn-sm" data-rec-slot="${slot}" style="background:#1f1736;color:#c4b5fd;border-color:#6d28d9;">Топ-5</button>
+            </div>
+            ${h ? `<img class="draft-portrait ${sp?.role_fit_status === "terrible" ? "terrible" : ""}" src="${esc(h.icon)}" alt="" />` : `<div class="draft-portrait-empty">Выберите героя</div>`}
+            <select class="select-input" data-ally-slot="${slot}" style="width:100%;">
+              ${heroOptionsHtml(hid)}
+            </select>
+            <div class="muted-label" style="font-size:11px;">
+              ${sp ? `
+                <div><b style="color:${sp.personal_matches >= 35 ? "#56e37a" : "#ff7b7b"}">${sp.personal_matches > 0 ? `${Math.round(sp.personal_wr)}% · ${sp.personal_matches} игр` : "0 игр"}</b></div>
+                <div>Мета: ${sp.meta_wr ? sp.meta_wr.toFixed(1) + "%" : "—"}${sp.meta_tier ? ` · Тир ${sp.meta_tier}` : ""}</div>
+                ${sp.role_fit_status === "terrible" ? `<div class="text-red fw-700">Непрофильный на ${r.name}</div>` : ""}
+              ` : "—"}
+            </div>
+          </div>`;
+      }).join("")}
+    </div>
+
+    <!-- Enemy Strip -->
+    <div class="chip toolbar-row">
+      <span class="fw-700 text-red" style="font-size:12px;">Пик врага:</span>
+      ${[0, 1, 2, 3, 4].map((idx) => `
+        <select class="select-input" data-enemy-idx="${idx}" style="flex:1;min-width:130px;">
+          ${heroOptionsHtml(state.draftEnemies[idx], `— ${ROLE_META[idx + 1].name} —`)}
+        </select>
+      `).join("")}
+      <button id="d-rand-enemies" class="btn btn-rose">Рандом врагов</button>
+      <button id="d-clear-enemies" class="btn btn-ghost">Сброс врагов</button>
+    </div>
+
+    <!-- Recommendations Panel -->
+    ${state.draftRecData ? `
+      <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="page-header">
+          <div>
+            <span class="section-title">Рекомендации на ${esc(state.draftRecData.target_role_name)} (${esc(state.draftRecData.player_name)})</span>
+            <div class="pill-group" style="margin-left:12px;">
+              ${[1, 2, 3, 4, 5].map((s) => `<button class="pill-btn ${state.draftRecSlot === s ? "active" : ""}" data-rec-slot="${s}">${ROLE_META[s].name}</button>`).join("")}
+            </div>
+          </div>
+          <button id="d-close-rec" class="btn btn-ghost btn-sm">Скрыть</button>
+        </div>
+        <div class="grid-5">
+          ${(state.draftRecData.recommendations || []).map((rec) => `
+            <div class="chip" style="display:flex;flex-direction:column;gap:6px;">
+              <div class="hero-cell">
+                <img class="hero-icon" src="${esc(rec.hero_icon)}" alt="" />
+                <div>
+                  <div class="fw-700">${esc(rec.hero_name)}</div>
+                  <div class="text-green fw-700" style="font-size:11px;">Рейтинг ${rec.total_score}/100</div>
+                </div>
+              </div>
+              <div class="muted-label" style="font-size:11px;">${rec.reasons?.slice(0, 2).map(esc).join(" · ") || "Подходит команде"}</div>
+              <button class="btn btn-sm btn-cyan" data-apply-rec="${state.draftRecSlot}:${rec.hero_id}" style="margin-top:auto;">Выбрать на ${esc(state.draftRecData.target_role_name)}</button>
+            </div>
+          `).join("")}
+        </div>
+      </div>` : ""}
+
+    <!-- Vs Matchup Card -->
+    ${ev?.enemy_comparison ? `
+      <div class="card" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="page-header">
+          <div class="section-title">Противостояние драфтов (Мы vs Враги)</div>
+          <span class="badge" style="background:${ev.enemy_comparison.matchup_score >= 55 ? "#133624" : ev.enemy_comparison.matchup_score < 45 ? "#3b171b" : "#332810"};color:${ev.enemy_comparison.matchup_score >= 55 ? "#56e37a" : ev.enemy_comparison.matchup_score < 45 ? "#ff7b7b" : "#f0b429"};padding:4px 10px;">
+            ${ev.enemy_comparison.matchup_score}/100 · ${esc(ev.enemy_comparison.verdict_label)}
+          </span>
+        </div>
+        ${ev.enemy_comparison.tactical_summary ? `<div class="muted-label">${esc(ev.enemy_comparison.tactical_summary)}</div>` : ""}
+        ${ev.enemy_comparison.stage_deltas?.length ? `
+          <div class="grid-5">
+            ${ev.enemy_comparison.stage_deltas.map(([stageLabel, ourScore, enemyScore, diff]) => `
+              <div class="chip" style="padding:7px 10px;">
+                <div class="muted-label">${esc(stageLabel)}</div>
+                <div class="fw-800" style="color:${diff >= 4 ? "#56e37a" : diff <= -4 ? "#ff7b7b" : "var(--text-strong)"}">${ourScore} vs ${enemyScore} (${diff >= 0 ? "+" : ""}${diff})</div>
+              </div>
+            `).join("")}
+          </div>` : ""}
+        ${(ev.enemy_comparison.best_matchups?.length || ev.enemy_comparison.worst_matchups?.length) ? `
+          <div style="display:flex;flex-wrap:wrap;gap:8px;font-size:11.5px;">
+            ${(ev.enemy_comparison.best_matchups || []).map((m) => `<span class="badge" style="background:#133624;color:#56e37a;padding:3px 8px;">${esc(m)}</span>`).join("")}
+            ${(ev.enemy_comparison.worst_matchups || []).map((m) => `<span class="badge" style="background:#3b171b;color:#ff7b7b;padding:3px 8px;">${esc(m)}</span>`).join("")}
+          </div>` : ""}
+      </div>` : ""}
+
+    <!-- Main Evaluation Card -->
+    ${ev ? `
+      <div class="card grid-2">
+        <div style="display:flex;flex-direction:column;gap:9px;">
+          <div style="display:flex;align-items:center;gap:12px;">
+            <span style="font-size:32px;font-weight:900;color:${ev.score >= 70 ? "#56e37a" : ev.score >= 52 ? "#f0b429" : "#ff7b7b"}">${ev.score}/100</span>
+            <span class="badge" style="background:#1c2736;color:#f0f4f8;border:1px solid var(--border);padding:5px 12px;font-size:12px;">${esc(ev.verdict_label)}</span>
+          </div>
+          <div class="muted-label">${esc(ev.summary)}</div>
+          ${[
+            ["Личный опыт игроков (35%)", ev.players_score, "#56e37a"],
+            ["Соответствие позициям (25%)", ev.role_fit_score, "#fb7185"],
+            ["Синергия и баланс 5 героев (25%)", ev.synergy_score, "#58c4dc"],
+            ["Сила в текущей мете (15%)", ev.meta_score, "#c084fc"],
+          ].map(([lbl, val, col]) => `
+            <div>
+              <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:3px;"><span>${lbl}</span><span class="fw-700" style="color:${col}">${val}/100</span></div>
+              <div class="bar-track"><div class="bar-fill" style="width:${val}%;background:${col}"></div></div>
+            </div>
+          `).join("")}
+
+          ${ev.stage_stats?.length ? `
+            <div style="margin-top:6px;">
+              <div class="fw-700" style="font-size:12px;margin-bottom:5px;">Стадии игры · <span class="text-gold">${esc(ev.stage_summary)}</span></div>
+              ${ev.stage_stats.map((st) => `
+                <div style="display:grid;grid-template-columns:128px 1fr 34px;gap:8px;align-items:center;margin-bottom:4px;font-size:11.5px;">
+                  <span>${esc(st.label)} <span class="text-muted">${esc(st.time_range)}</span></span>
+                  <div class="bar-track"><div class="bar-fill" style="width:${st.score}%;background:${st.score >= 74 ? "#56e37a" : st.score < 62 ? "#ff7b7b" : "#58c4dc"}"></div></div>
+                  <span class="fw-700">${st.score}</span>
+                </div>
+              `).join("")}
+            </div>` : ""}
+
+          ${ev.roshan_label ? `
+            <div class="chip" style="display:flex;justify-content:space-between;align-items:center;">
+              <span class="fw-700">Рошан: ${esc(ev.roshan_label)} (${ev.roshan_score}/100)</span>
+              <span class="muted-label">${ev.roshan_heroes?.join(", ") || ""}</span>
+            </div>` : ""}
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="section-title">Почему драфт оценён именно так</span>
+            <span class="badge" style="background:#1c2736;color:#9fb0c7;border:1px solid var(--border);">Без учёта пула: ${ev.pure_draft_score}/100</span>
+          </div>
+          ${ev.pros?.length ? `<div><div class="fw-700 text-green" style="font-size:12px;margin-bottom:4px;">Сильные стороны</div>${ev.pros.map((x) => `<div style="font-size:12px;margin-bottom:3px;">+ ${esc(x)}</div>`).join("")}</div>` : ""}
+          ${ev.warnings?.length ? `<div><div class="fw-700 text-gold" style="font-size:12px;margin-bottom:4px;">Обратить внимание</div>${ev.warnings.map((x) => `<div style="font-size:12px;color:#fde68a;margin-bottom:3px;">! ${esc(x)}</div>`).join("")}</div>` : ""}
+          ${ev.cons?.length ? `<div><div class="fw-700 text-red" style="font-size:12px;margin-bottom:4px;">Риски и слабые места</div>${ev.cons.map((x) => `<div style="font-size:12px;color:#fca5a5;margin-bottom:3px;">− ${esc(x)}</div>`).join("")}</div>` : ""}
+        </div>
+      </div>` : `<div class="card muted-label">Выберите героев выше или нажмите «Рандом драфт», чтобы получить оценку.</div>`}
+
+    <!-- P(Win) Waterfall -->
+    ${pred ? `
+      <div class="card" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="page-header">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span class="section-title">Прогноз победы P(Win) и вклад факторов</span>
+            <span class="badge" style="background:${pred.verdict_level === "good" ? "#133624" : pred.verdict_level === "normal" ? "#332810" : "#3b171b"};color:${pred.verdict_level === "good" ? "#56e37a" : pred.verdict_level === "normal" ? "#f0b429" : "#ff7b7b"};padding:4px 10px;font-size:12.5px;">
+              P(Win): ${pred.win_prob_pct.toFixed(1)}% · ${esc(pred.verdict_label)}
+            </span>
+          </div>
+          <span class="muted-label">Обучено на ${pred.real_matches_used} матчах команды + ${pred.total_train_rows - pred.real_matches_used} Immortal · AUC ${pred.cv_roc_auc.toFixed(2)}</span>
+        </div>
+        ${(() => {
+          const top = pred.contributions.slice(0, 7);
+          const maxAbs = Math.max(6, ...top.map((c) => Math.abs(c.shap_pct))) * 1.12;
+          return top.map((c) => {
+            const pctW = Math.min(48, (Math.abs(c.shap_pct) / maxAbs) * 50);
+            const pos = c.shap_pct >= 0;
+            return `
+              <div class="waterfall-row">
+                <span class="fw-700">${esc(c.feature_label)}</span>
+                <span class="muted-label">${esc(c.raw_value_str)}</span>
+                <div class="wf-track">
+                  <div class="wf-bar ${pos ? "pos" : "neg"}" style="width:${Math.max(2, pctW)}%"></div>
+                  <div class="wf-zero"></div>
+                </div>
+                <span class="fw-800 ${pos ? "text-green" : "text-red"}" style="text-align:right;">${c.shap_pct >= 0 ? "+" : ""}${c.shap_pct.toFixed(1)}%</span>
+              </div>`;
+          }).join("");
+        })()}
+        <div class="muted-label" style="text-align:right;">
+          База модели ${pred.base_prob_pct.toFixed(1)}% + Σ вклад (${(pred.win_prob_pct - pred.base_prob_pct >= 0 ? "+" : "")}${(pred.win_prob_pct - pred.base_prob_pct).toFixed(1)}%) = Итог P(Win) ${pred.win_prob_pct.toFixed(1)}%
+        </div>
+      </div>` : ""}
+  `;
+
+  view.querySelector("#d-rand-mode").addEventListener("change", (e) => { state.draftRandomMode = e.target.value; });
+  view.querySelector("#d-open-roster").addEventListener("click", () => openRosterModal());
+  view.querySelector("#d-clear").addEventListener("click", () => {
+    state.draftAllies = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    state.draftRecData = null;
+    renderDraft(view);
+  });
+  view.querySelector("#d-clear-enemies").addEventListener("click", () => { state.draftEnemies = [0, 0, 0, 0, 0]; renderDraft(view); });
+  view.querySelector("#d-rand-allies").addEventListener("click", async () => {
+    const r = await api("/api/draft/random", {
+      method: "POST",
+      body: JSON.stringify({ game_mode: state.gameMode, mode: state.draftRandomMode, previous_hero_ids: state.draftAllies, exclude_hero_ids: state.draftEnemies }),
+    });
+    for (let s = 1; s <= 5; s++) state.draftAllies[s] = Number(r.picked[String(s)] || 0);
+    renderDraft(view);
+  });
+  view.querySelector("#d-rand-enemies").addEventListener("click", async () => {
+    const r = await api("/api/draft/random", {
+      method: "POST",
+      body: JSON.stringify({ game_mode: state.gameMode, for_enemies: true, exclude_hero_ids: Object.values(state.draftAllies) }),
+    });
+    state.draftEnemies = [1, 2, 3, 4, 5].map((s) => Number(r.picked[String(s)] || 0));
+    renderDraft(view);
+  });
+  view.querySelectorAll("[data-ally-slot]").forEach((sel) => {
+    sel.addEventListener("change", () => { state.draftAllies[Number(sel.dataset.allySlot)] = Number(sel.value); renderDraft(view); });
+  });
+  view.querySelectorAll("[data-enemy-idx]").forEach((sel) => {
+    sel.addEventListener("change", () => { state.draftEnemies[Number(sel.dataset.enemyIdx)] = Number(sel.value); renderDraft(view); });
+  });
+  view.querySelectorAll("[data-draft-player]").forEach((sel) => {
+    sel.addEventListener("change", async () => {
+      const slot = Number(sel.dataset.draftPlayer);
+      const sid = Number(sel.value);
+      if (sid > 0) await api(`/api/team/member/${sid}/slot`, { method: "PATCH", body: JSON.stringify({ slot, swap: true }) });
+      else if (bySlot.get(slot)) await api(`/api/team/member/${bySlot.get(slot).steam_account_id}/slot`, { method: "PATCH", body: JSON.stringify({ slot: 0, swap: false }) });
+      await refreshBootstrap();
+      renderDraft(view);
+    });
+  });
+
+  const loadRec = async (slot) => {
+    state.draftRecSlot = slot;
+    state.draftRecData = await api("/api/draft/recommend", {
+      method: "POST",
+      body: JSON.stringify({ game_mode: state.gameMode, target_slot: slot, ally_slots: state.draftAllies, enemy_hero_ids: state.draftEnemies }),
+    });
+    renderDraft(view);
+  };
+  view.querySelector("#d-recommend-btn").addEventListener("click", () => {
+    const empty = [1, 2, 3, 4, 5].find((s) => !state.draftAllies[s]) || 1;
+    loadRec(empty);
+  });
+  view.querySelectorAll("[data-rec-slot]").forEach((b) => b.addEventListener("click", () => loadRec(Number(b.dataset.recSlot))));
+  view.querySelector("#d-close-rec")?.addEventListener("click", () => { state.draftRecData = null; renderDraft(view); });
+  view.querySelectorAll("[data-apply-rec]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const [sl, hid] = b.dataset.applyRec.split(":").map(Number);
+      state.draftAllies[sl] = hid;
+      state.draftRecData = null;
+      renderDraft(view);
+    });
+  });
+  view.querySelector("#d-sync-matchups").addEventListener("click", async (e) => {
+    const ids = [...new Set([...Object.values(state.draftAllies), ...state.draftEnemies].filter((x) => x > 0))];
+    if (!ids.length) return toast("Выберите хотя бы одного героя!", "err");
+    e.target.disabled = true;
+    try {
+      const rep = await api("/api/sync/matchups", { method: "POST", body: JSON.stringify({ hero_ids: ids }) });
+      toast(rep.message, rep.ok ? "ok" : "err");
+      renderDraft(view);
+    } catch (err) { toast(err.message, "err"); }
+  });
+}
+
+// ------------------------------------------------------------------
+// 6. SETTINGS
+// ------------------------------------------------------------------
+async function renderSettings(view) {
+  const data = await api("/api/settings");
+  const lim = data.limits;
+  const hourPct = Math.round((lim.hour_remaining / Math.max(1, lim.hour_limit)) * 100);
+  const dayPct = Math.round((lim.day_remaining / Math.max(1, lim.day_limit)) * 100);
+
+  view.innerHTML = `
+    <div class="section-title">Настройки и диагностика</div>
+
+    <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+      <div class="fw-700">Оформление интерфейса</div>
+      <div class="toolbar-row">
+        <label class="muted-label">Тема:</label>
+        <select id="s-theme" class="select-input">
+          <option value="dark" ${data.theme === "dark" ? "selected" : ""}>Тёмная (STRATZ Dark)</option>
+          <option value="oled" ${data.theme === "oled" ? "selected" : ""}>OLED Black</option>
+          <option value="light" ${data.theme === "light" ? "selected" : ""}>Светлая (Daylight)</option>
+        </select>
+        <label class="muted-label">Шрифт:</label>
+        <select id="s-font" class="select-input">
+          <option value="onest" ${data.font_preset === "onest" ? "selected" : ""}>Onest (по умолчанию)</option>
+          <option value="inter" ${data.font_preset === "inter" ? "selected" : ""}>Inter (эталон дашбордов)</option>
+          <option value="golos" ${data.font_preset === "golos" ? "selected" : ""}>Golos Text (чёткий русский)</option>
+          <option value="ibm_plex" ${data.font_preset === "ibm_plex" ? "selected" : ""}>IBM Plex Sans (строгий)</option>
+          <option value="rubik" ${data.font_preset === "rubik" ? "selected" : ""}>Rubik (игровой UI)</option>
+          <option value="manrope_exo" ${data.font_preset === "manrope_exo" ? "selected" : ""}>Manrope + Exo 2</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+      <div class="fw-700">STRATZ GraphQL API токен</div>
+      <div class="muted-label">Получите бесплатный ключ на <a href="https://stratz.com/api" target="_blank" style="color:#7dd3fc;">https://stratz.com/api</a> (15 000 запросов/день). Сохраняется локально в <code>.env</code>.</div>
+      <div class="toolbar-row">
+        <input id="s-token-in" type="password" class="text-input" placeholder="${data.has_token ? "Токен задан (введите новый для замены)..." : "Вставьте JWT-токен STRATZ..."}" style="flex:1;" />
+        <button id="s-save-token" class="btn btn-primary">Сохранить ключ</button>
+        <button id="s-check-conn" class="btn">Проверить связь</button>
+      </div>
+      <div id="s-conn-out" class="muted-label">Статус токена: ${data.has_token ? "активен" : "не задан"}</div>
+    </div>
+
+    <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+      <div class="fw-700">Монитор лимитов STRATZ API</div>
+      <div>
+        <div class="muted-label" style="margin-bottom:4px;">Часовой лимит: осталось ${lim.hour_remaining} из ${lim.hour_limit} (потрачено: ${lim.hour_used})</div>
+        <div class="bar-track" style="height:10px;"><div class="bar-fill" style="width:${hourPct}%;background:#2ea043;"></div></div>
+      </div>
+      <div>
+        <div class="muted-label" style="margin-bottom:4px;">Суточный лимит: осталось ${lim.day_remaining} из ${lim.day_limit} (потрачено сегодня: ${lim.day_used})</div>
+        <div class="bar-track" style="height:10px;"><div class="bar-fill" style="width:${dayPct}%;background:#2ea043;"></div></div>
+      </div>
+      <div class="muted-label">Иконки в локальном кэше: героев ${data.icons.heroes}, предметов ${data.icons.items}</div>
+      <div class="data-table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Время (UTC)</th><th>Провайдер</th><th>Операция</th><th>Статус</th><th>мс</th></tr></thead>
+          <tbody>
+            ${(data.recent_logs || []).map((lg) => `
+              <tr>
+                <td class="text-muted">${esc(lg.created_at)}</td>
+                <td>${esc(lg.provider)}</td>
+                <td>${esc(lg.operation)}</td>
+                <td>${lg.status_code || "ERR"}</td>
+                <td class="text-muted">${lg.duration_ms || 0}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  const saveAppearance = async () => {
+    const theme = view.querySelector("#s-theme").value;
+    const font_preset = view.querySelector("#s-font").value;
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.font = font_preset;
+    await api("/api/settings/appearance", { method: "POST", body: JSON.stringify({ theme, font_preset }) });
+    toast("Оформление сохранено!");
+  };
+  view.querySelector("#s-theme").addEventListener("change", saveAppearance);
+  view.querySelector("#s-font").addEventListener("change", saveAppearance);
+  view.querySelector("#s-save-token").addEventListener("click", async () => {
+    const tok = view.querySelector("#s-token-in").value.trim();
+    const res = await api("/api/settings/token", { method: "POST", body: JSON.stringify({ token: tok }) });
+    await refreshBootstrap();
+    toast(res.has_token ? "STRATZ API ключ сохранён!" : "Ключ очищен.");
+    renderSettings(view);
+  });
+  view.querySelector("#s-check-conn").addEventListener("click", async () => {
+    const out = view.querySelector("#s-conn-out");
+    out.textContent = "Проверка соединения...";
+    const res = await api("/api/settings/check-connection", { method: "POST" });
+    out.textContent = res.summary;
+  });
+}
+
+init().catch((err) => {
+  document.getElementById("main-view").innerHTML = `<div class="card text-red">Ошибка запуска: ${esc(err.message)}</div>`;
+});

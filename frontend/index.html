@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="dark" data-font="onest">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dota 2 Meta &amp; Team Tracker — Web</title>
+  <link rel="icon" type="image/png" href="/media/app_icon.png" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="topbar-brand">
+        <img src="/media/app_icon.png" alt="Logo" class="brand-logo" onerror="this.style.display='none'" />
+        <span class="brand-title">DOTA 2 META TRACKER</span>
+        <span class="brand-meta" id="topbar-sync-meta"></span>
+      </div>
+      <div class="topbar-actions">
+        <label class="muted-label" for="global-mode-select">Режим:</label>
+        <select id="global-mode-select" class="select-input"></select>
+        <button id="global-refresh-btn" class="btn btn-primary">Обновить данные</button>
+      </div>
+    </header>
+
+    <!-- Token Warning Banner (shown only if no STRATZ key) -->
+    <div id="token-banner" class="token-banner hidden">
+      <span>Для загрузки актуальных данных нужен бесплатный STRATZ API ключ (<a href="https://stratz.com/api" target="_blank" rel="noopener">stratz.com/api</a>).</span>
+      <button id="banner-open-settings" class="btn btn-sm btn-gold">Указать ключ</button>
+    </div>
+
+    <div class="app-body">
+      <!-- Left Sidebar -->
+      <aside class="sidebar">
+        <nav class="nav-list">
+          <button class="nav-btn active" data-tab="overview" style="--nav-accent:#f0b429">Обзор</button>
+          <button class="nav-btn" data-tab="meta" style="--nav-accent:#58c4dc">Мета и билды</button>
+          <button class="nav-btn" data-tab="team" style="--nav-accent:#56e37a">Команда</button>
+          <button class="nav-btn" data-tab="matches" style="--nav-accent:#ff8b5c">Матчи</button>
+          <button class="nav-btn" data-tab="draft" style="--nav-accent:#fb7185">Draft Simulator 9000</button>
+        </nav>
+        <div class="sidebar-footer">
+          <button class="nav-btn" data-tab="settings" style="--nav-accent:#94a3b8">Настройки</button>
+          <div class="version-label" id="sidebar-version">Web · STRATZ &amp; Valve</div>
+        </div>
+      </aside>
+
+      <!-- Main Viewport -->
+      <main class="main-view" id="main-view">
+        <div class="loading-state">Загрузка данных из локальной базы...</div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Universal Modal (Roster Manager / Hero Builds) -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-dialog" id="modal-dialog">
+      <div class="modal-header">
+        <h3 id="modal-title">Окно</h3>
+        <button id="modal-close-btn" class="btn btn-ghost btn-sm">✕</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Toast Notifications -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
