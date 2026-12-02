@@ -30,7 +30,7 @@ const state = {
   matchChartMode: "nw",   // "nw" | "wr" | "kills"
   matchesScope: "ALL",
   matchesSteamId: 0,
-  matchesMode: "ALL",
+  matchesMode: "ALL_PICK_RANKED",
   matchesLimit: 2000,
   matchesSelectedId: 0,
   matchesSelectedPlayerSid: 0,
@@ -202,6 +202,7 @@ async function init() {
   state.bootstrap = boot;
   state.heroesById = new Map(boot.heroes.map((h) => [h.hero_id, h]));
   state.gameMode = boot.selected_game_mode || "ALL_PICK_RANKED";
+  state.matchesMode = state.gameMode;
 
   const localTheme = (() => { try { return localStorage.getItem("dota_theme"); } catch { return null; } })();
   const localFont = (() => { try { return localStorage.getItem("dota_font"); } catch { return null; } })();
@@ -218,6 +219,7 @@ async function init() {
     .join("");
   modeSel.addEventListener("change", () => {
     state.gameMode = modeSel.value;
+    state.matchesMode = modeSel.value;
     renderActiveTab();
   });
 
@@ -411,11 +413,12 @@ async function renderOverview(view) {
   view.querySelector("#ov-manage-roster")?.addEventListener("click", () => openRosterModal());
   view.querySelector("#ov-stack-wr-card")?.addEventListener("click", () => {
     state.matchesSubview = "analytics";
+    state.matchesMode = state.gameMode;
     if (st.five_matches) state.matchesScope = "STACK5";
     switchTab("matches");
   });
   view.querySelector("#ov-last-match-card")?.addEventListener("click", () => {
-    if (lm) { state.matchesSelectedId = lm.match_id; state.matchesSubview = "list"; switchTab("matches"); }
+    if (lm) { state.matchesSelectedId = lm.match_id; state.matchesMode = state.gameMode; state.matchesSubview = "list"; switchTab("matches"); }
   });
   view.querySelector("#ov-sync-meta")?.addEventListener("click", async (e) => {
     e.target.disabled = true;
@@ -2081,8 +2084,8 @@ async function renderMatches(view) {
       <div class="filter-field">
         <label class="muted-label" for="m-mode-sel">Режим:</label>
         <select id="m-mode-sel" class="select-input">
-          <option value="ALL" ${state.matchesMode === "ALL" ? "selected" : ""}>Все режимы</option>
           ${state.bootstrap.game_modes.map((g) => `<option value="${esc(g.code)}" ${state.matchesMode === g.code ? "selected" : ""}>${esc(g.label)}</option>`).join("")}
+          <option value="ALL" ${state.matchesMode === "ALL" ? "selected" : ""}>Все режимы</option>
         </select>
       </div>
       <div class="filter-field">

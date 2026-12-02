@@ -102,8 +102,11 @@ def evaluate_player_pool_for_team(
     heroes_by_id = {h.hero_id: h.label for h in db.get_heroes()}
     members_by_sid = {m.steam_account_id: m.custom_name for m in db.get_team_members()}
 
-    # 1. Реальная история командных матчей (500+ игр из локальной БД)
-    team_matches = db.get_team_matches(party_only=True, limit=1000)
+    # 1. Реальная история командных матчей в выбранном режиме (по умолчанию Ranked All Pick)
+    eff_mode = game_mode or "ALL_PICK_RANKED"
+    team_matches = db.get_team_matches(party_only=True, game_mode=eff_mode, limit=1000)
+    if len(team_matches) < 5 and eff_mode != "ALL":
+        team_matches = db.get_team_matches(party_only=True, game_mode="ALL", limit=1000)
     hero_team_rec: dict[int, list[int]] = defaultdict(lambda: [0, 0])  # hid -> [wins, games]
     # (our_hid, ally_sid, ally_hid) -> [wins, games]
     hero_duo_rec: dict[tuple[int, int, int], list[int]] = defaultdict(lambda: [0, 0])

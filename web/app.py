@@ -398,7 +398,8 @@ def create_app(
     @app.get("/api/overview")
     def api_overview(game_mode: str = "ALL_PICK_RANKED") -> dict[str, Any]:
         patch = db.get_latest_patch()
-        all_matches = db.get_team_matches(limit=500)
+        eff_mode = game_mode or "ALL_PICK_RANKED"
+        all_matches = db.get_team_matches(game_mode=eff_mode, limit=500)
         five_stack = [m for m in all_matches if len(m.players) >= 5]
         small_party = [m for m in all_matches if 2 <= len(m.players) <= 4]
 
@@ -837,7 +838,7 @@ def create_app(
     def api_matches(
         scope: str = "ALL",
         steam_id: int = 0,
-        game_mode: str = "ALL",
+        game_mode: str = "ALL_PICK_RANKED",
         limit: int = 2000,
     ) -> dict[str, Any]:
         matches = _query_filtered_matches(scope, steam_id, game_mode, limit)
@@ -1068,7 +1069,7 @@ def create_app(
     def api_matches_analytics(
         scope: str = "ALL",
         steam_id: int = 0,
-        game_mode: str = "ALL",
+        game_mode: str = "ALL_PICK_RANKED",
         limit: int = 2000,
     ) -> dict[str, Any]:
         matches = _query_filtered_matches(scope, steam_id, game_mode, limit)
