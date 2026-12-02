@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -165,6 +166,11 @@ class TokenBody(BaseModel):
 class AppearanceBody(BaseModel):
     theme: str = "dark"
     font_preset: str = "onest"
+
+
+class AnalyticsRoleBody(BaseModel):
+    steam_account_id: int = Field(..., gt=0)
+    position: str = Field(..., min_length=1)  # POSITION_1..POSITION_5 | AUTO
 
 
 def create_app(db_path: Path | None = None) -> FastAPI:
@@ -695,6 +701,49 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             ],
         }
 
+    def _load_analytics_role_overrides() -> tuple[dict[int, str], dict[str, str]]:
+        """
+        Возвращает:
+          - effective_for_calc: {steam_account_id: "POSITION_1".."POSITION_5"} (для compute_team_error_analytics)
+          - ui_selected: {str(steam_account_id): "POSITION_1".."POSITION_5" | "AUTO"} (для выпадашек в UI)
+        По умолчанию для игроков основного ростера (slot 1..5) используется их слот в команде,
+        чтобы не возникало дублей ролей из-за старых пабликов; пользователь может переключить любую роль или выбрать AUTO.
+        """
+        raw = db.get_meta("analytics_role_overrides", "")
+        saved: dict[str, str] = {}
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    saved = {str(k): str(v) for k, v in parsed.items()}
+            except Exception:
+                saved = {}
+
+        valid_pos = {f"POSITION_{i}" for i in range(1, 6)}
+        effective: dict[int, str] = {}
+        ui_selected: dict[str, str] = {}
+
+        for m in db.get_team_members():
+            sid_s = str(m.steam_account_id)
+            if sid_s in saved:
+                choice = saved[sid_s]
+            elif 1 <= m.slot <= 5:
+                choice = f"POSITION_{m.slot}"
+            else:
+                choice = "AUTO"
+            ui_selected[sid_s] = choice if (choice in valid_pos or choice == "AUTO") else "AUTO"
+            if choice in valid_pos:
+                effective[m.steam_account_id] = choice
+
+        # Учитываем также явные переопределения для игроков вне текущего ростера
+        for sid_s, choice in saved.items():
+            if sid_s not in ui_selected:
+                ui_selected[sid_s] = choice if (choice in valid_pos or choice == "AUTO") else "AUTO"
+                if choice in valid_pos and sid_s.isdigit():
+                    effective[int(sid_s)] = choice
+
+        return effective, ui_selected
+
     @app.get("/api/matches/analytics/team")
     def api_matches_analytics(
         scope: str = "ALL",
@@ -703,12 +752,34 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         limit: int = 2000,
     ) -> dict[str, Any]:
         matches = _query_filtered_matches(scope, steam_id, game_mode, limit)
-        an = compute_team_error_analytics(matches)
+        effective_roles, ui_roles = _load_analytics_role_overrides()
+        an = compute_team_error_analytics(matches, role_overrides=effective_roles)
         hyp = run_team_hypothesis_tests(matches)
         return {
             "analytics": dataclasses.asdict(an),
             "factors": dataclasses.asdict(hyp),
+            "role_overrides": ui_roles,
         }
+
+    @app.patch("/api/matches/analytics/role")
+    def api_matches_set_role(body: AnalyticsRoleBody) -> dict[str, Any]:
+        valid = {"AUTO", "POSITION_1", "POSITION_2", "POSITION_3", "POSITION_4", "POSITION_5"}
+        pos = body.position.strip().upper()
+        if pos not in valid:
+            raise HTTPException(status_code=400, detail="Некорректная роль.")
+        raw = db.get_meta("analytics_role_overrides", "")
+        saved: dict[str, str] = {}
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    saved = {str(k): str(v) for k, v in parsed.items()}
+            except Exception:
+                saved = {}
+        saved[str(body.steam_account_id)] = pos
+        db.set_meta("analytics_role_overrides", json.dumps(saved, ensure_ascii=False))
+        _, ui_roles = _load_analytics_role_overrides()
+        return {"ok": True, "steam_account_id": body.steam_account_id, "position": pos, "role_overrides": ui_roles}
 
     @app.get("/api/matches/{match_id}")
     def api_match_detail(match_id: int) -> dict[str, Any]:

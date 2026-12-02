@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from src.models.domain import TeamMatch, TeamMatchPlayer
 
@@ -682,13 +682,18 @@ def analyze_match_detailed(
     )
 
 
-def compute_team_error_analytics(matches: list[TeamMatch]) -> TeamErrorAnalytics:
+def compute_team_error_analytics(
+    matches: list[TeamMatch],
+    role_overrides: dict[int, str] | None = None,
+) -> TeamErrorAnalytics:
     """
     Агрегирует паттерны ошибок команды и позиционно-калиброванные точки роста каждого игрока:
-      - Учитывает реальную позицию игрока (Carry / Mid / Offlane / Soft / Hard Support) в КАЖДОМ матче.
+      - Учитывает реальную позицию игрока (Carry / Mid / Offlane / Soft / Hard Support) в КАЖДОМ матче
+        или принудительно заданную роль из role_overrides ({steam_account_id: "POSITION_1".."POSITION_5"}).
       - Сравнивает метрики игрока с нормой его роли и средним прямым оппонентом (визави) на той же позиции.
       - Строит персональный тир-лист ошибок (Тир S / A / B / C) по частоте и реальному влиянию на винрейт.
     """
+    overrides = role_overrides or {}
     total = len(matches)
     wins = sum(1 for m in matches if m.is_victory)
     losses = total - wins
@@ -798,10 +803,15 @@ def compute_team_error_analytics(matches: list[TeamMatch]) -> TeamErrorAnalytics
             st["gpm_sum"] += p.gpm
             st["cs_min_sum"] += cs_min
             st["dpm_sum"] += dpm
-            if p.position in ROLE_BENCHMARKS:
-                st["pos_counter"][p.position] += 1
 
-            opp = enemy_by_pos.get(p.position)
+            forced_pos = overrides.get(p.steam_account_id, "")
+            eff_pos = forced_pos if forced_pos in ROLE_BENCHMARKS else (p.position or "")
+            eff_p = replace(p, position=eff_pos) if eff_pos != p.position else p
+
+            if eff_pos in ROLE_BENCHMARKS:
+                st["pos_counter"][eff_pos] += 1
+
+            opp = enemy_by_pos.get(eff_pos)
             if opp is not None:
                 st["opp_n"] += 1
                 st["opp_gpm_sum"] += opp.gpm
@@ -812,15 +822,15 @@ def compute_team_error_analytics(matches: list[TeamMatch]) -> TeamErrorAnalytics
                 st["opp_td_sum"] += opp.tower_damage
 
             # Проверка защитных / сейв-слотов по роли в играх 28м+
-            if dur_m >= 28.0 and p.item_ids and p.position in ROLE_BENCHMARKS:
+            if dur_m >= 28.0 and p.item_ids and eff_pos in ROLE_BENCHMARKS:
                 st["item_check_games"] += 1
                 iset = set(p.item_ids)
-                req_set = SUPPORT_SAVE_IDS if p.position in ("POSITION_4", "POSITION_5") else CORE_DEFENSIVE_IDS
+                req_set = SUPPORT_SAVE_IDS if eff_pos in ("POSITION_4", "POSITION_5") else CORE_DEFENSIVE_IDS
                 if iset & req_set:
                     st["has_def_or_save"] += 1
 
             # Исход своей линии игрока с учётом Radiant / Dire
-            _lnm, l_out = _resolve_player_lane_outcome(m, p.position or "")
+            _lnm, l_out = _resolve_player_lane_outcome(m, eff_pos)
             if l_out != "UNKNOWN":
                 st["lane_known"] += 1
                 if l_out in ("WIN", "STOMP"):
@@ -829,7 +839,7 @@ def compute_team_error_analytics(matches: list[TeamMatch]) -> TeamErrorAnalytics
                     st["lane_lost"] += 1
 
             # Вычисляем позиционно-зависимые ошибки для этого игрока (без обрезки до 7!)
-            p_flags = _evaluate_player_match_flags(p, m, opp, team_kills, dur_m)
+            p_flags = _evaluate_player_match_flags(eff_p, m, opp, team_kills, dur_m)
             seen_cats: set[str] = set()
             for cat, _sev, _txt in p_flags:
                 # Унифицируем название линии в общую категорию «Линия (0–10м)» для тир-листа
@@ -851,8 +861,8 @@ def compute_team_error_analytics(matches: list[TeamMatch]) -> TeamErrorAnalytics
                 cs["imp_sum"] += p.imp
                 cs["dpm_sum"] += dpm
                 cs["td_sum"] += p.tower_damage
-                if p.position in ROLE_BENCHMARKS:
-                    cs["pos_counter"][p.position] += 1
+                if eff_pos in ROLE_BENCHMARKS:
+                    cs["pos_counter"][eff_pos] += 1
 
         # Парная статистика (дуо)
         for i in range(len(our_sorted)):
@@ -873,7 +883,12 @@ def compute_team_error_analytics(matches: list[TeamMatch]) -> TeamErrorAnalytics
         if mc <= 0:
             continue
 
-        main_pos = st["pos_counter"].most_common(1)[0][0] if st["pos_counter"] else ""
+        forced_main = overrides.get(sid, "")
+        main_pos = (
+            forced_main
+            if forced_main in ROLE_BENCHMARKS
+            else (st["pos_counter"].most_common(1)[0][0] if st["pos_counter"] else "")
+        )
         main_role_lbl = ROLE_LABELS_EN.get(main_pos, "Универсал")
         bm = ROLE_BENCHMARKS.get(main_pos, ROLE_BENCHMARKS["POSITION_3"])
         is_support_main = main_pos in ("POSITION_4", "POSITION_5")

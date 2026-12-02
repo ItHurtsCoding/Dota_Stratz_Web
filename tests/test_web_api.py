@@ -12,10 +12,11 @@ def test_web_api_end_to_end(tmp_path: Path) -> None:
     app = create_app(db_path=tmp_path / "web_test.db")
     client = TestClient(app)
 
-    # 1. Index HTML & Bootstrap
+    # 1. Index HTML, Health & Bootstrap
+    assert client.get("/health").status_code == 200
     r_idx = client.get("/")
     assert r_idx.status_code == 200
-    assert "DOTA 2 META TRACKER" in r_idx.text
+    assert "DOTA 2 META" in r_idx.text
 
     r_boot = client.get("/api/bootstrap")
     assert r_boot.status_code == 200
@@ -47,7 +48,13 @@ def test_web_api_end_to_end(tmp_path: Path) -> None:
     assert client.get("/api/overview").status_code == 200
     assert client.get("/api/meta").status_code == 200
     assert client.get("/api/matches?limit=30").status_code == 200
-    assert client.get("/api/matches/analytics/team?limit=30").status_code == 200
+    r_an = client.get("/api/matches/analytics/team?limit=30")
+    assert r_an.status_code == 200
+    assert "role_overrides" in r_an.json()
+    # Role override persistence
+    r_role = client.patch("/api/matches/analytics/role", json={"steam_account_id": sid1, "position": "POSITION_4"})
+    assert r_role.status_code == 200
+    assert r_role.json()["role_overrides"][str(sid1)] == "POSITION_4"
     assert client.get("/api/settings").status_code == 200
 
     # 4. Appearance save

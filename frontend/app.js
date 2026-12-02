@@ -144,9 +144,10 @@ async function init() {
     renderActiveTab();
   });
 
-  document.querySelectorAll(".nav-btn").forEach((btn) => {
+  document.querySelectorAll(".nav-btn, .mnav-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
+  document.getElementById("brand-home-btn")?.addEventListener("click", () => switchTab("overview"));
 
   document.getElementById("banner-open-settings").addEventListener("click", () => switchTab("settings"));
   document.getElementById("modal-close-btn").addEventListener("click", closeModal);
@@ -167,7 +168,7 @@ async function init() {
       toast(e.message, "err");
     } finally {
       btn.disabled = false;
-      btn.textContent = "Обновить данные";
+      btn.textContent = "Обновить";
     }
   });
 
@@ -179,12 +180,13 @@ async function refreshBootstrap() {
   state.bootstrap = boot;
   state.heroesById = new Map(boot.heroes.map((h) => [h.hero_id, h]));
   document.getElementById("token-banner").classList.toggle("hidden", !!boot.has_token);
-  document.getElementById("topbar-sync-meta").textContent = boot.last_sync_meta ? `· Обновлено ${boot.last_sync_meta}` : "";
+  document.getElementById("topbar-sync-meta").textContent = boot.last_sync_meta ? `Обновлено ${boot.last_sync_meta}` : "";
 }
 
 function switchTab(tab) {
   state.activeTab = tab;
-  document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  document.querySelectorAll(".nav-btn, .mnav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  window.scrollTo({ top: 0, behavior: "instant" });
   renderActiveTab();
 }
 
@@ -814,28 +816,32 @@ async function renderMatches(view) {
               ${detail.draft_wr_pct ? `<div class="chip" style="text-align:center;padding:6px 12px;"><div class="muted-label">Драфт</div><div class="fw-800 text-green">${detail.draft_wr_pct.toFixed(0)}%</div></div>` : ""}
             </div>
 
-            <div class="match-5v5">
-              ${detail.allies.map((p) => `
-                <div class="match-p-col ${p.is_our_stack ? "our-stack" : ""}">
-                  <img class="hero-icon" style="width:100%;height:34px;" src="${esc(p.hero_icon)}" alt="" />
-                  <div class="fw-700">${esc(p.alias_name)}</div>
-                  <div>${p.kills}/${p.deaths}/${p.assists}</div>
-                  <div class="${p.imp >= 0 ? "text-green" : "text-red"} fw-700">IMP ${p.imp >= 0 ? "+" : ""}${p.imp}</div>
-                  ${p.award === "MVP" ? `<span class="mvp-tag">MVP</span>` : ""}
-                  <div style="display:flex;flex-wrap:wrap;gap:2px;justify-content:center;margin-top:2px;">
-                    ${p.items.slice(0, 6).map((it) => `<img class="item-icon" style="width:20px;height:15px;" src="${esc(it.icon)}" alt="" />`).join("")}
+            <div class="match-teams-wrap">
+              <div class="match-team-row">
+                ${detail.allies.map((p) => `
+                  <div class="match-p-col ${p.is_our_stack ? "our-stack" : ""}">
+                    <img class="match-p-hero" src="${esc(p.hero_icon)}" alt="${esc(p.hero_name)}" />
+                    <div class="p-nick" title="${esc(p.alias_name)}">${esc(p.alias_name)}</div>
+                    <div>${p.kills}/${p.deaths}/${p.assists}</div>
+                    <div class="${p.imp >= 0 ? "text-green" : "text-red"} fw-700">IMP ${p.imp >= 0 ? "+" : ""}${p.imp}</div>
+                    ${p.award === "MVP" ? `<span class="mvp-tag">MVP</span>` : ""}
+                    <div style="display:flex;flex-wrap:wrap;gap:2px;justify-content:center;margin-top:2px;">
+                      ${p.items.slice(0, 6).map((it) => `<img class="item-icon-sm" src="${esc(it.icon)}" alt="" />`).join("")}
+                    </div>
                   </div>
-                </div>
-              `).join("")}
-              <div style="display:flex;align-items:center;justify-content:center;font-weight:800;color:var(--muted);">VS</div>
-              ${detail.enemies.map((p) => `
-                <div class="match-p-col">
-                  <img class="hero-icon" style="width:100%;height:34px;" src="${esc(p.hero_icon)}" alt="" />
-                  <div class="fw-700" style="overflow:hidden;text-overflow:ellipsis;max-width:80px;white-space:nowrap;">${esc(p.persona_name || p.alias_name)}</div>
-                  <div>${p.kills}/${p.deaths}/${p.assists}</div>
-                  <div class="${p.imp >= 0 ? "text-green" : "text-red"}">IMP ${p.imp >= 0 ? "+" : ""}${p.imp}</div>
-                </div>
-              `).join("")}
+                `).join("")}
+              </div>
+              <div class="match-vs-sep">VS</div>
+              <div class="match-team-row">
+                ${detail.enemies.map((p) => `
+                  <div class="match-p-col">
+                    <img class="match-p-hero" src="${esc(p.hero_icon)}" alt="${esc(p.hero_name)}" />
+                    <div class="p-nick" title="${esc(p.persona_name || p.alias_name)}">${esc(p.persona_name || p.alias_name)}</div>
+                    <div>${p.kills}/${p.deaths}/${p.assists}</div>
+                    <div class="${p.imp >= 0 ? "text-green" : "text-red"}">IMP ${p.imp >= 0 ? "+" : ""}${p.imp}</div>
+                  </div>
+                `).join("")}
+              </div>
             </div>
 
             <div class="grid-3">
@@ -870,12 +876,28 @@ async function renderMatches(view) {
     const anData = await api(`/api/matches/analytics/team?${qs}`);
     const an = anData.analytics;
     const hyp = anData.factors;
+    const roleOverrides = anData.role_overrides || {};
     const profiles = an.player_profiles || [];
     if (!state.matchesSelectedPlayerSid || !profiles.some((p) => p.steam_account_id === state.matchesSelectedPlayerSid)) {
       state.matchesSelectedPlayerSid = profiles[0]?.steam_account_id || 0;
     }
     const selProf = profiles.find((p) => p.steam_account_id === state.matchesSelectedPlayerSid) || profiles[0];
     const throwPct = an.losses ? Math.round((an.throw_count / an.losses) * 100) : 0;
+
+    const ROLE_CHOICES = [
+      ["POSITION_1", "Carry (Pos 1)"],
+      ["POSITION_2", "Mid (Pos 2)"],
+      ["POSITION_3", "Offlane (Pos 3)"],
+      ["POSITION_4", "Soft Support (Pos 4)"],
+      ["POSITION_5", "Hard Support (Pos 5)"],
+      ["AUTO", "Авто (по матчам)"],
+    ];
+    const roleSelectHtml = (sid, fallbackPos) => {
+      const cur = roleOverrides[String(sid)] || fallbackPos || "AUTO";
+      return `<select class="role-select" data-role-player="${sid}" aria-label="Роль игрока">
+        ${ROLE_CHOICES.map(([val, lbl]) => `<option value="${val}" ${cur === val ? "selected" : ""}>${lbl}</option>`).join("")}
+      </select>`;
+    };
 
     bodyHtml = `
       <div class="grid-4">
@@ -911,16 +933,16 @@ async function renderMatches(view) {
         <div class="card" style="display:flex;flex-direction:column;gap:8px;">
           <div class="page-header">
             <div class="section-title">Точки роста каждого игрока команды</div>
-            <span class="muted-label">Клик по игроку → тир-лист ошибок и ориентиры роли</span>
+            <span class="muted-label">Роль можно сменить прямо в таблице · клик по строке → тир-лист ошибок</span>
           </div>
           <div class="data-table-wrap">
             <table class="data-table">
-              <thead><tr><th>Игрок</th><th>Роль</th><th>Игры</th><th>WR %</th><th>IMP</th><th>Смерти</th><th>KP %</th><th>Главная точка роста</th></tr></thead>
+              <thead><tr><th>Игрок</th><th>Роль (нормы)</th><th>Игры</th><th>WR %</th><th>IMP</th><th>Смерти</th><th>KP %</th><th>Главная точка роста</th></tr></thead>
               <tbody>
                 ${profiles.map((p) => `
                   <tr class="${p.steam_account_id === selProf?.steam_account_id ? "selected-row" : ""}" data-an-player="${p.steam_account_id}">
                     <td class="fw-700">${esc(p.player_name)}</td>
-                    <td class="text-cyan">${esc(p.main_role_label)}</td>
+                    <td>${roleSelectHtml(p.steam_account_id, p.main_position)}</td>
                     <td>${p.matches}</td>
                     <td class="fw-700" style="color:${wrColor(p.win_rate).txt}">${p.win_rate.toFixed(0)}%</td>
                     <td class="fw-700 ${p.avg_imp >= 0 ? "text-green" : "text-red"}">${p.avg_imp >= 0 ? "+" : ""}${p.avg_imp.toFixed(1)}</td>
@@ -938,8 +960,11 @@ async function renderMatches(view) {
       ${selProf ? `
         <div class="card" style="display:flex;flex-direction:column;gap:10px;">
           <div class="page-header">
-            <div class="section-title">Разбор игрока: ${esc(selProf.player_name)} · ${esc(selProf.main_role_label)}</div>
-            <span class="muted-label">${selProf.matches} игр (${selProf.wins}В – ${selProf.matches - selProf.wins}П · WR ${selProf.win_rate.toFixed(1)}%) · Нормы учитывают позицию в каждом матче</span>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <div class="section-title">Разбор игрока: ${esc(selProf.player_name)}</div>
+              ${roleSelectHtml(selProf.steam_account_id, selProf.main_position)}
+            </div>
+            <span class="muted-label">${selProf.matches} игр (${selProf.wins}В – ${selProf.matches - selProf.wins}П · WR ${selProf.win_rate.toFixed(1)}%) · Ориентиры откалиброваны под выбранную роль</span>
           </div>
           <div class="grid-5">
             ${selProf.metric_comparisons.map((mc) => `
@@ -1048,22 +1073,28 @@ async function renderMatches(view) {
     </div>
 
     <div class="card toolbar-row">
-      <label class="muted-label">Игрок:</label>
-      <select id="m-scope-sel" class="select-input">
-        <option value="ALL" ${scopeVal === "ALL" ? "selected" : ""}>Вся команда</option>
-        <option value="PARTY" ${scopeVal === "PARTY" ? "selected" : ""}>Только пати (2+ своих)</option>
-        <option value="STACK5" ${scopeVal === "STACK5" ? "selected" : ""}>Строго 5-стак (5 своих)</option>
-        ${roster.map((r) => `<option value="PLAYER:${r.steam_account_id}" ${scopeVal === `PLAYER:${r.steam_account_id}` ? "selected" : ""}>${r.slot ? `POS ${r.slot} · ` : ""}${esc(r.custom_name)}</option>`).join("")}
-      </select>
-      <label class="muted-label">Режим:</label>
-      <select id="m-mode-sel" class="select-input">
-        <option value="ALL" ${state.matchesMode === "ALL" ? "selected" : ""}>Все режимы</option>
-        ${state.bootstrap.game_modes.map((g) => `<option value="${esc(g.code)}" ${state.matchesMode === g.code ? "selected" : ""}>${esc(g.label)}</option>`).join("")}
-      </select>
-      <label class="muted-label">Выборка:</label>
-      <select id="m-limit-sel" class="select-input">
-        ${[[2000, "Все в БД"], [30, "Последние 30"], [50, "Последние 50"], [100, "Последние 100"], [200, "Последние 200"], [250, "Последние 250"], [500, "Последние 500"]].map(([v, l]) => `<option value="${v}" ${state.matchesLimit === v ? "selected" : ""}>${l}</option>`).join("")}
-      </select>
+      <div class="filter-field">
+        <label class="muted-label" for="m-scope-sel">Игрок:</label>
+        <select id="m-scope-sel" class="select-input">
+          <option value="ALL" ${scopeVal === "ALL" ? "selected" : ""}>Вся команда</option>
+          <option value="PARTY" ${scopeVal === "PARTY" ? "selected" : ""}>Только пати (2+ своих)</option>
+          <option value="STACK5" ${scopeVal === "STACK5" ? "selected" : ""}>Строго 5-стак (5 своих)</option>
+          ${roster.map((r) => `<option value="PLAYER:${r.steam_account_id}" ${scopeVal === `PLAYER:${r.steam_account_id}` ? "selected" : ""}>${r.slot ? `POS ${r.slot} · ` : ""}${esc(r.custom_name)}</option>`).join("")}
+        </select>
+      </div>
+      <div class="filter-field">
+        <label class="muted-label" for="m-mode-sel">Режим:</label>
+        <select id="m-mode-sel" class="select-input">
+          <option value="ALL" ${state.matchesMode === "ALL" ? "selected" : ""}>Все режимы</option>
+          ${state.bootstrap.game_modes.map((g) => `<option value="${esc(g.code)}" ${state.matchesMode === g.code ? "selected" : ""}>${esc(g.label)}</option>`).join("")}
+        </select>
+      </div>
+      <div class="filter-field">
+        <label class="muted-label" for="m-limit-sel">Выборка:</label>
+        <select id="m-limit-sel" class="select-input">
+          ${[[2000, "Все в БД"], [30, "Последние 30"], [50, "Последние 50"], [100, "Последние 100"], [200, "Последние 200"], [250, "Последние 250"], [500, "Последние 500"]].map(([v, l]) => `<option value="${v}" ${state.matchesLimit === v ? "selected" : ""}>${l}</option>`).join("")}
+        </select>
+      </div>
     </div>
 
     ${bodyHtml}
@@ -1102,7 +1133,30 @@ async function renderMatches(view) {
     tr.addEventListener("click", () => { state.matchesSelectedId = Number(tr.dataset.matchId); renderMatches(view); });
   });
   view.querySelectorAll("[data-an-player]").forEach((tr) => {
-    tr.addEventListener("click", () => { state.matchesSelectedPlayerSid = Number(tr.dataset.anPlayer); renderMatches(view); });
+    tr.addEventListener("click", (e) => {
+      if (e.target.closest("select")) return;
+      state.matchesSelectedPlayerSid = Number(tr.dataset.anPlayer);
+      renderMatches(view);
+    });
+  });
+  view.querySelectorAll("[data-role-player]").forEach((sel) => {
+    sel.addEventListener("click", (e) => e.stopPropagation());
+    sel.addEventListener("change", async (e) => {
+      e.stopPropagation();
+      const sid = Number(sel.dataset.rolePlayer);
+      const position = sel.value;
+      try {
+        await api("/api/matches/analytics/role", {
+          method: "PATCH",
+          body: JSON.stringify({ steam_account_id: sid, position }),
+        });
+        state.matchesSelectedPlayerSid = sid;
+        toast("Роль и ориентиры игрока пересчитаны!");
+        await renderMatches(view);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
   });
 }
 
@@ -1156,58 +1210,88 @@ async function renderDraft(view) {
       <select id="d-rand-mode" class="select-input">
         ${state.bootstrap.random_modes.map((rm) => `<option value="${esc(rm.code)}" ${rm.code === state.draftRandomMode ? "selected" : ""}>${esc(rm.label)}</option>`).join("")}
       </select>
-      <button id="d-rand-allies" class="btn btn-cyan">Рандом драфт</button>
-      <button id="d-recommend-btn" class="btn" style="background:#24183d;color:#d8b4fe;border-color:#8b5cf6;">Подобрать пик</button>
-      <div style="margin-left:auto;display:flex;gap:8px;">
-        <button id="d-open-roster" class="btn">Состав команды</button>
-        <button id="d-clear" class="btn btn-ghost">Очистить</button>
+      <button type="button" id="d-rand-allies" class="btn btn-cyan">Рандом драфт</button>
+      <button type="button" id="d-recommend-btn" class="btn btn-gold">Подобрать пик</button>
+      <div style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" id="d-open-roster" class="btn">Состав команды</button>
+        <button type="button" id="d-clear" class="btn btn-ghost">Очистить</button>
       </div>
     </div>
 
-    <!-- 5 Ally Cards -->
+    <!-- 5 Ally Cards (Honest 16:9 Esports Portraits — ZERO Cropping) -->
     <div class="grid-5">
       ${[1, 2, 3, 4, 5].map((slot) => {
         const r = ROLE_META[slot];
-        const m = bySlot.get(slot);
         const hid = Number(state.draftAllies[slot] || 0);
         const h = state.heroesById.get(hid);
         const sp = perHeroBySlot.get(slot);
         return `
-          <div class="draft-slot">
+          <div class="draft-slot" style="--role-accent:${r.accent};">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
               <div style="min-width:0;flex:1;">
-                <div style="font-size:11px;font-weight:800;color:${r.accent};">${r.name}</div>
-                <select class="select-input" data-draft-player="${slot}" style="width:100%;padding:2px 6px;margin-top:2px;font-weight:700;">
+                <div style="font-size:11px;font-weight:800;color:${r.accent};letter-spacing:0.3px;">POS ${slot} · ${r.name}</div>
+                <select class="select-input" data-draft-player="${slot}" style="width:100%;padding:4px 7px;margin-top:3px;font-weight:700;">
                   ${playerOpts(slot)}
                 </select>
               </div>
-              <button class="btn btn-sm" data-rec-slot="${slot}" style="background:#1f1736;color:#c4b5fd;border-color:#6d28d9;">Топ-5</button>
+              <button type="button" class="btn btn-sm btn-cyan" data-rec-slot="${slot}" title="Подобрать 5 лучших героев на эту позицию">Топ-5</button>
             </div>
-            ${h ? `<img class="draft-portrait ${sp?.role_fit_status === "terrible" ? "terrible" : ""}" src="${esc(h.icon)}" alt="" />` : `<div class="draft-portrait-empty">Выберите героя</div>`}
+            <div class="draft-portrait-wrap ${sp?.role_fit_status === "terrible" ? "terrible" : ""}">
+              ${h ? `
+                <img class="draft-portrait-img" src="${esc(h.icon)}" alt="${esc(h.label)}" />
+                <div class="draft-portrait-scrim"></div>
+                <div class="draft-portrait-caption">
+                  <span class="draft-portrait-name">${esc(h.label)}</span>
+                  ${sp?.meta_tier ? `<span class="badge tier-${esc(sp.meta_tier)}">${esc(sp.meta_tier)}</span>` : ""}
+                </div>
+              ` : `<div class="draft-portrait-empty">Выберите героя</div>`}
+            </div>
             <select class="select-input" data-ally-slot="${slot}" style="width:100%;">
               ${heroOptionsHtml(hid)}
             </select>
-            <div class="muted-label" style="font-size:11px;">
+            <div class="muted-label" style="font-size:11.5px;display:flex;flex-direction:column;gap:2px;">
               ${sp ? `
-                <div><b style="color:${sp.personal_matches >= 35 ? "#56e37a" : "#ff7b7b"}">${sp.personal_matches > 0 ? `${Math.round(sp.personal_wr)}% · ${sp.personal_matches} игр` : "0 игр"}</b></div>
-                <div>Мета: ${sp.meta_wr ? sp.meta_wr.toFixed(1) + "%" : "—"}${sp.meta_tier ? ` · Тир ${sp.meta_tier}` : ""}</div>
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <b style="color:${sp.personal_matches >= 35 ? "#56e37a" : "#ff7b7b"}">${sp.personal_matches > 0 ? `${Math.round(sp.personal_wr)}% · ${sp.personal_matches} игр` : "0 игр"}</b>
+                  <span>Мета ${sp.meta_wr ? sp.meta_wr.toFixed(1) + "%" : "—"}</span>
+                </div>
                 ${sp.role_fit_status === "terrible" ? `<div class="text-red fw-700">Непрофильный на ${r.name}</div>` : ""}
-              ` : "—"}
+              ` : "<span>Пик не выбран</span>"}
             </div>
           </div>`;
       }).join("")}
     </div>
 
-    <!-- Enemy Strip -->
-    <div class="chip toolbar-row">
-      <span class="fw-700 text-red" style="font-size:12px;">Пик врага:</span>
-      ${[0, 1, 2, 3, 4].map((idx) => `
-        <select class="select-input" data-enemy-idx="${idx}" style="flex:1;min-width:130px;">
-          ${heroOptionsHtml(state.draftEnemies[idx], `— ${ROLE_META[idx + 1].name} —`)}
-        </select>
-      `).join("")}
-      <button id="d-rand-enemies" class="btn btn-rose">Рандом врагов</button>
-      <button id="d-clear-enemies" class="btn btn-ghost">Сброс врагов</button>
+    <!-- Enemy 5-Card Visual Strip (Honest 16:9 Portraits) -->
+    <div class="enemy-panel">
+      <div class="page-header">
+        <span class="fw-800 text-red" style="font-size:13px;">Пик врага (5 слотов для расчёта контрпиков и P(Win))</span>
+        <div class="toolbar-row">
+          <button type="button" id="d-rand-enemies" class="btn btn-sm btn-rose">Рандом врагов</button>
+          <button type="button" id="d-clear-enemies" class="btn btn-sm btn-ghost">Сброс врагов</button>
+        </div>
+      </div>
+      <div class="enemy-grid">
+        ${[0, 1, 2, 3, 4].map((idx) => {
+          const ehid = Number(state.draftEnemies[idx] || 0);
+          const eh = state.heroesById.get(ehid);
+          return `
+            <div class="enemy-card">
+              <div class="enemy-portrait-wrap">
+                ${eh ? `
+                  <img class="draft-portrait-img" src="${esc(eh.icon)}" alt="${esc(eh.label)}" />
+                  <div class="draft-portrait-scrim"></div>
+                  <div class="draft-portrait-caption">
+                    <span class="draft-portrait-name" style="font-size:11.5px;">${esc(eh.label)}</span>
+                  </div>
+                ` : `<div class="draft-portrait-empty" style="font-size:11px;">${ROLE_META[idx + 1].name}</div>`}
+              </div>
+              <select class="select-input" data-enemy-idx="${idx}" style="width:100%;padding:5px 7px;font-size:12px;">
+                ${heroOptionsHtml(ehid, `— ${ROLE_META[idx + 1].name} —`)}
+              </select>
+            </div>`;
+        }).join("")}
+      </div>
     </div>
 
     <!-- Recommendations Panel -->

@@ -2,54 +2,92 @@
 <html lang="ru" data-theme="dark" data-font="onest">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Dota 2 Meta &amp; Team Tracker — Web</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Dota 2 Meta &amp; Team Tracker</title>
   <link rel="icon" type="image/png" href="/media/app_icon.png" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=2.0" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- Top Bar -->
+    <!-- Sticky Modern Top Navbar -->
     <header class="topbar">
-      <div class="topbar-brand">
-        <img src="/media/app_icon.png" alt="Logo" class="brand-logo" onerror="this.style.display='none'" />
-        <span class="brand-title">DOTA 2 META TRACKER</span>
-        <span class="brand-meta" id="topbar-sync-meta"></span>
-      </div>
-      <div class="topbar-actions">
-        <label class="muted-label" for="global-mode-select">Режим:</label>
-        <select id="global-mode-select" class="select-input"></select>
-        <button id="global-refresh-btn" class="btn btn-primary">Обновить данные</button>
+      <div class="topbar-inner">
+        <div class="topbar-brand" id="brand-home-btn" role="button" tabindex="0">
+          <img src="/media/app_icon.png" alt="Logo" class="brand-logo" onerror="this.style.display='none'" />
+          <div class="brand-text">
+            <span class="brand-title">DOTA 2 META</span>
+            <span class="brand-meta" id="topbar-sync-meta"></span>
+          </div>
+        </div>
+
+        <!-- Desktop & Tablet Horizontal Nav -->
+        <nav class="top-nav" aria-label="Основная навигация">
+          <button type="button" class="nav-btn active" data-tab="overview" style="--nav-accent:#f0b429">Обзор</button>
+          <button type="button" class="nav-btn" data-tab="meta" style="--nav-accent:#58c4dc">Мета и билды</button>
+          <button type="button" class="nav-btn" data-tab="team" style="--nav-accent:#56e37a">Команда</button>
+          <button type="button" class="nav-btn" data-tab="matches" style="--nav-accent:#ff8b5c">Матчи</button>
+          <button type="button" class="nav-btn" data-tab="draft" style="--nav-accent:#fb7185">Draft Simulator</button>
+          <button type="button" class="nav-btn" data-tab="settings" style="--nav-accent:#94a3b8">Настройки</button>
+        </nav>
+
+        <div class="topbar-actions">
+          <select id="global-mode-select" class="select-input mode-select" aria-label="Режим игры"></select>
+          <button type="button" id="global-refresh-btn" class="btn btn-primary btn-sync">
+            <span class="btn-sync-full">Обновить</span>
+          </button>
+        </div>
       </div>
     </header>
 
     <!-- Token Warning Banner (shown only if no STRATZ key) -->
     <div id="token-banner" class="token-banner hidden">
-      <span>Для загрузки актуальных данных нужен бесплатный STRATZ API ключ (<a href="https://stratz.com/api" target="_blank" rel="noopener">stratz.com/api</a>).</span>
-      <button id="banner-open-settings" class="btn btn-sm btn-gold">Указать ключ</button>
+      <div class="token-banner-inner">
+        <span>Для загрузки актуальных данных нужен бесплатный STRATZ API ключ (<a href="https://stratz.com/api" target="_blank" rel="noopener">stratz.com/api</a>).</span>
+        <button type="button" id="banner-open-settings" class="btn btn-sm btn-gold">Указать ключ</button>
+      </div>
     </div>
 
-    <div class="app-body">
-      <!-- Left Sidebar -->
-      <aside class="sidebar">
-        <nav class="nav-list">
-          <button class="nav-btn active" data-tab="overview" style="--nav-accent:#f0b429">Обзор</button>
-          <button class="nav-btn" data-tab="meta" style="--nav-accent:#58c4dc">Мета и билды</button>
-          <button class="nav-btn" data-tab="team" style="--nav-accent:#56e37a">Команда</button>
-          <button class="nav-btn" data-tab="matches" style="--nav-accent:#ff8b5c">Матчи</button>
-          <button class="nav-btn" data-tab="draft" style="--nav-accent:#fb7185">Draft Simulator 9000</button>
-        </nav>
-        <div class="sidebar-footer">
-          <button class="nav-btn" data-tab="settings" style="--nav-accent:#94a3b8">Настройки</button>
-          <div class="version-label" id="sidebar-version">Web · STRATZ &amp; Valve</div>
-        </div>
-      </aside>
+    <!-- Main Scrollable Content -->
+    <main class="main-view">
+      <div class="page-container" id="main-view">
+        <div class="loading-state">Загрузка данных...</div>
+      </div>
+    </main>
 
-      <!-- Main Viewport -->
-      <main class="main-view" id="main-view">
-        <div class="loading-state">Загрузка данных из локальной базы...</div>
-      </main>
-    </div>
+    <!-- Subtle Footer (Desktop) -->
+    <footer class="site-footer">
+      <div class="site-footer-inner">
+        <span id="sidebar-version">Dota 2 Meta &amp; Team Tracker · STRATZ &amp; Valve</span>
+      </div>
+    </footer>
+
+    <!-- Mobile Bottom Tab Bar (<= 860px) -->
+    <nav class="mobile-bottom-nav" aria-label="Мобильная навигация">
+      <button type="button" class="mnav-btn active" data-tab="overview" style="--nav-accent:#f0b429">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span>Обзор</span>
+      </button>
+      <button type="button" class="mnav-btn" data-tab="meta" style="--nav-accent:#58c4dc">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg>
+        <span>Мета</span>
+      </button>
+      <button type="button" class="mnav-btn" data-tab="team" style="--nav-accent:#56e37a">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <span>Команда</span>
+      </button>
+      <button type="button" class="mnav-btn" data-tab="matches" style="--nav-accent:#ff8b5c">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+        <span>Матчи</span>
+      </button>
+      <button type="button" class="mnav-btn" data-tab="draft" style="--nav-accent:#fb7185">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+        <span>Драфт</span>
+      </button>
+      <button type="button" class="mnav-btn" data-tab="settings" style="--nav-accent:#94a3b8">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>Настр.</span>
+      </button>
+    </nav>
   </div>
 
   <!-- Universal Modal (Roster Manager / Hero Builds) -->
@@ -57,7 +95,7 @@
     <div class="modal-dialog" id="modal-dialog">
       <div class="modal-header">
         <h3 id="modal-title">Окно</h3>
-        <button id="modal-close-btn" class="btn btn-ghost btn-sm">✕</button>
+        <button type="button" id="modal-close-btn" class="btn btn-ghost btn-sm" aria-label="Закрыть">✕</button>
       </div>
       <div class="modal-body" id="modal-body"></div>
     </div>
@@ -66,6 +104,6 @@
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container"></div>
 
-  <script type="module" src="/static/app.js"></script>
+  <script type="module" src="/static/app.js?v=2.0"></script>
 </body>
 </html>
