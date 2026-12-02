@@ -15,6 +15,15 @@ from src.database.db import DatabaseManager
 from src.models.domain import PlayerHeroStat, PlayerModeSummary
 
 
+POS_SHORT_NAMES: dict[str, str] = {
+    "POSITION_1": "Carry",
+    "POSITION_2": "Mid",
+    "POSITION_3": "Offlane",
+    "POSITION_4": "Soft Support",
+    "POSITION_5": "Hard Support",
+}
+
+
 @dataclass
 class TeamHeroFitInsight:
     hero_id: int
@@ -23,17 +32,22 @@ class TeamHeroFitInsight:
     match_count: int
     raw_wr: float
     bayes_wr: float                 # Empirical Bayes сглаженный личный WR
-    meta_wr: float | None
+    meta_wr: float | None           # WR в мете строго на позиции выбранного игрока (или None для офф-рола)
     experience_label: str           # "Мейн" | "Уверенно" | "Освоен" | "Мало игр"
     team_games: int                 # Сколько раз игрок брал героя в командных матчах из БД
     team_wr: float | None           # Реальный WR команды с этим героем
     synergy_short: str              # Короткая понятная подпись для колонки таблицы
     synergy_score: float            # Вклад связок (-10..+20)
-    ds_score: int                   # Итоговый командный DS-индекс (0..100)
-    verdict_label: str              # "Отлично команде" | "Хороший выбор" | "Комфорт" | "Ситуативно" | "Риск"
+    ds_score: int                   # Итоговый командный индекс (0..100)
+    verdict_label: str              # "Отлично команде" | "Хороший выбор" | "Надёжный пик" | "Ситуативно" | "Риск / Слабо"
     verdict_color: str              # Hex цвет бейджа
-    meta_label: str                 # "Силён в мете" | "В мете" | "Ниже меты" | "Нет данных"
-    highlights: list[str] = field(default_factory=list)   # 2–3 понятных вывода для карточки DS
+    meta_label: str                 # "Силён в мете" | "В мете" | "Ниже меты" | "Не в мете роли"
+    meta_tier: str = ""             # Тир на позиции игрока: S / A / B / C / D
+    role_fit: bool = True           # True, если герой реально играется на позиции игрока (>=10% игр)
+    role_share_pct: float | None = None
+    main_role_name: str = ""
+    position_id: str = "ALL"
+    highlights: list[str] = field(default_factory=list)   # 2–3 понятных вывода для карточки
     best_duos: list[str] = field(default_factory=list)    # Лучшие реальные/STRATZ связки с командой
 
 
@@ -47,16 +61,25 @@ def _experience_tier(matches: int) -> tuple[str, float]:
     return "Мало игр", 0.22
 
 
-def _meta_status(meta_wr: float | None) -> tuple[str, float]:
+def _meta_status(
+    meta_wr: float | None,
+    role_fit: bool = True,
+    target_role: str = "",
+    main_role: str = "",
+) -> tuple[str, float]:
+    role_tag = f" {target_role}" if target_role else ""
+    if not role_fit:
+        main_part = f" (мейн: {main_role})" if main_role else ""
+        return f"Не в мете{role_tag}{main_part}", -8.0
     if meta_wr is None:
         return "Нет данных меты", 0.0
     if meta_wr >= 52.5:
-        return f"Силён в мете ({meta_wr:.1f}%)", 7.0
+        return f"Силён в мете{role_tag} ({meta_wr:.1f}%)", 7.0
     if meta_wr >= 49.5:
-        return f"В мете патча ({meta_wr:.1f}%)", 2.0
+        return f"В мете{role_tag} ({meta_wr:.1f}%)", 2.0
     if meta_wr >= 47.0:
-        return f"Середина меты ({meta_wr:.1f}%)", -2.5
-    return f"Ниже меты ({meta_wr:.1f}%)", -7.0
+        return f"Середина меты{role_tag} ({meta_wr:.1f}%)", -2.5
+    return f"Ниже меты{role_tag} ({meta_wr:.1f}%)", -7.0
 
 
 def evaluate_player_pool_for_team(
@@ -139,6 +162,20 @@ def evaluate_player_pool_for_team(
             if isinstance(x, dict) and int(x.get("hero_id") or 0) > 0
         }
 
+    # 2.5. Позиционная мета строго под роль игрока (POS 1–5) из overview_role_meta
+    target_pos_id = f"POSITION_{player.slot}" if 1 <= int(player.slot or 0) <= 5 else "ALL"
+    target_role_name = POS_SHORT_NAMES.get(target_pos_id, "")
+    role_meta = db.get_overview_role_meta(game_mode=game_mode, limit_per_role=200)
+    if not any(role_meta.values()) and game_mode != "ALL_PICK_RANKED":
+        role_meta = db.get_overview_role_meta(game_mode="ALL_PICK_RANKED", limit_per_role=200)
+
+    role_meta_lookup: dict[tuple[int, str], object] = {}
+    hero_pos_counts: dict[int, dict[str, int]] = {}
+    for pos_id, entries in role_meta.items():
+        for e in entries:
+            role_meta_lookup[(e.hero_id, pos_id)] = e
+            hero_pos_counts.setdefault(e.hero_id, {})[pos_id] = int(e.match_count or 0)
+
     # Базовый приор игрока (Empirical Bayes shrinkage)
     prior_wr = player.win_rate if player.match_count >= 20 else 50.0
     prior_m = 18.0
@@ -148,6 +185,32 @@ def evaluate_player_pool_for_team(
         hid = hs.hero_id
         exp_lbl, exp_conf = _experience_tier(hs.match_count)
         bayes_wr = ((hs.win_count + prior_m * (prior_wr / 100.0)) / (hs.match_count + prior_m)) * 100.0
+
+        # Вычисляем позиционный WR и долю игр героя на позиции выбранного игрока
+        role_fit = True
+        eff_meta_wr: float | None = hs.meta_win_rate
+        eff_meta_tier = ""
+        role_share_pct: float | None = None
+        main_role_name = target_role_name
+
+        if target_pos_id != "ALL":
+            pos_dist = hero_pos_counts.get(hid) or {}
+            tot_g = sum(pos_dist.values())
+            if tot_g >= 50:
+                pos_entry = role_meta_lookup.get((hid, target_pos_id))
+                pos_mc = int(getattr(pos_entry, "match_count", 0) or 0) if pos_entry is not None else 0
+                role_share_pct = round((pos_mc / tot_g) * 100.0, 1)
+                best_pos_id = max(pos_dist.items(), key=lambda kv: kv[1])[0]
+                main_role_name = POS_SHORT_NAMES.get(best_pos_id, best_pos_id)
+                min_mc = 20 if tot_g >= 200 else 1
+                if pos_entry is not None and role_share_pct >= 10.0 and pos_mc >= min_mc:
+                    role_fit = True
+                    eff_meta_wr = round(float(getattr(pos_entry, "win_rate", 50.0)), 1)
+                    eff_meta_tier = str(getattr(pos_entry, "tier", "") or "")
+                else:
+                    role_fit = False
+                    eff_meta_wr = None
+                    eff_meta_tier = ""
 
         tw, tg = hero_team_rec.get(hid, [0, 0])
         team_wr = round((tw / tg) * 100.0, 1) if tg > 0 else None
@@ -230,14 +293,20 @@ def evaluate_player_pool_for_team(
             else:
                 short_parts.append("Опора на личный пул")
 
-        meta_lbl, meta_bonus = _meta_status(hs.meta_win_rate)
+        meta_lbl, meta_bonus = _meta_status(
+            eff_meta_wr,
+            role_fit=role_fit,
+            target_role=target_role_name,
+            main_role=main_role_name,
+        )
 
-        # Итоговый DS-индекс (0..100):
-        # 50 база + личный Bayes WR (главный вес) + уверенность опыта + командные связки + мета
+        # Итоговый командный индекс (0..100):
+        # 54 база + личный Bayes WR + уверенность опыта + командные связки + позиционная мета
         personal_term = (bayes_wr - 50.0) * 2.65
         exp_term = (exp_conf - 0.5) * 14.0
         imp_term = max(-4.0, min(5.0, hs.imp * 0.25))
-        raw_score = 54.0 + personal_term + exp_term + syn_bonus + meta_bonus + imp_term
+        offrole_term = 0.0 if role_fit else -6.0
+        raw_score = 54.0 + personal_term + exp_term + syn_bonus + meta_bonus + imp_term + offrole_term
         ds_score = max(15, min(99, int(round(raw_score))))
 
         if ds_score >= 76:
@@ -251,11 +320,16 @@ def evaluate_player_pool_for_team(
         else:
             verdict_label, verdict_color = "Риск / Слабо", "#ff7b7b"
 
-        # Формируем 3 коротких человекочитаемых инсайта для верхней DS-карточки
+        # Формируем 3 коротких человекочитаемых инсайта для верхней карточки
         highlights: list[str] = []
         highlights.append(
             f"Пул игрока: {exp_lbl.lower()} ({hs.match_count} игр, надёжный Bayes WR ≈ {bayes_wr:.1f}%)."
         )
+        if not role_fit and target_role_name:
+            sh_part = f" (доля {role_share_pct:.1f}%)" if role_share_pct is not None else ""
+            highlights.append(
+                f"Непрофильный герой для {target_role_name}{sh_part} — основная роль: {main_role_name}."
+            )
         if tg >= 3 and team_wr is not None:
             highlights.append(
                 f"В матчах вашей команды: {team_wr:.0f}% побед ({tw}В–{tg - tw}П из {tg} игр)."
@@ -263,7 +337,7 @@ def evaluate_player_pool_for_team(
         if best_duos:
             highlights.append(best_duos[0] + ".")
         else:
-            highlights.append(f"Мета патча: {meta_lbl}.")
+            highlights.append(f"Мета позиции: {meta_lbl}.")
 
         results[hid] = TeamHeroFitInsight(
             hero_id=hid,
@@ -272,7 +346,7 @@ def evaluate_player_pool_for_team(
             match_count=hs.match_count,
             raw_wr=hs.win_rate,
             bayes_wr=round(bayes_wr, 1),
-            meta_wr=hs.meta_win_rate,
+            meta_wr=eff_meta_wr,
             experience_label=exp_lbl,
             team_games=tg,
             team_wr=team_wr,
@@ -282,6 +356,11 @@ def evaluate_player_pool_for_team(
             verdict_label=verdict_label,
             verdict_color=verdict_color,
             meta_label=meta_lbl,
+            meta_tier=eff_meta_tier,
+            role_fit=role_fit,
+            role_share_pct=role_share_pct,
+            main_role_name=main_role_name,
+            position_id=target_pos_id,
             highlights=highlights[:3],
             best_duos=best_duos[:3],
         )

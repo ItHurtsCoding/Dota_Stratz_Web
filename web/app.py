@@ -647,7 +647,11 @@ def create_app(
                     "match_count": hs.match_count,
                     "win_count": hs.win_count,
                     "win_rate": hs.win_rate,
-                    "meta_win_rate": hs.meta_win_rate,
+                    "meta_win_rate": ins.meta_wr if ins is not None else hs.meta_win_rate,
+                    "meta_tier": ins.meta_tier if ins else "",
+                    "role_fit": ins.role_fit if ins is not None else True,
+                    "role_share_pct": ins.role_share_pct if ins else None,
+                    "main_role_name": ins.main_role_name if ins else "",
                     "is_picked": hs.hero_id == player.selected_hero_id,
                     "experience_label": ins.experience_label if ins else "",
                     "bayes_wr": ins.bayes_wr if ins else hs.win_rate,
@@ -665,6 +669,9 @@ def create_app(
         return {
             "steam_account_id": steam_id,
             "player_name": player.custom_name or player.persona_name,
+            "slot": player.slot,
+            "position_id": f"POSITION_{player.slot}" if 1 <= player.slot <= 5 else "ALL",
+            "role_name": ROLE_LABELS.get(player.slot, "Запас"),
             "selected_hero_id": player.selected_hero_id,
             "rows": rows,
         }

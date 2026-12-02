@@ -651,7 +651,7 @@ async function renderTeam(view) {
     hero_name: (r) => r.hero_name,
     match_count: (r) => r.match_count,
     win_rate: (r) => r.win_rate,
-    meta_win_rate: (r) => r.meta_win_rate,
+    meta_win_rate: (r) => (r.role_fit !== false && r.meta_win_rate != null ? r.meta_win_rate : null),
     synergy_score: (r) => r.synergy_score,
     score: (r) => r.score,
   };
@@ -759,7 +759,7 @@ async function renderTeam(view) {
             <option value="win_rate:desc" ${state.sort.teamPool.key === "win_rate" && state.sort.teamPool.dir === "desc" ? "selected" : ""}>Личный WR ↓</option>
             <option value="win_rate:asc" ${state.sort.teamPool.key === "win_rate" && state.sort.teamPool.dir === "asc" ? "selected" : ""}>Личный WR ↑</option>
             <option value="match_count:desc" ${state.sort.teamPool.key === "match_count" ? "selected" : ""}>Опыт (игры) ↓</option>
-            <option value="meta_win_rate:desc" ${state.sort.teamPool.key === "meta_win_rate" ? "selected" : ""}>В мете ↓</option>
+            <option value="meta_win_rate:desc" ${state.sort.teamPool.key === "meta_win_rate" ? "selected" : ""}>В мете (${esc(selPlayer.role)}) ↓</option>
             <option value="synergy_score:desc" ${state.sort.teamPool.key === "synergy_score" ? "selected" : ""}>Синергия ↓</option>
             <option value="hero_name:asc" ${state.sort.teamPool.key === "hero_name" ? "selected" : ""}>Герой А–Я</option>
           </select>
@@ -792,7 +792,7 @@ async function renderTeam(view) {
               ${sortTh("teamPool", "hero_name", "Герой", "asc")}
               ${sortTh("teamPool", "match_count", "Опыт")}
               ${sortTh("teamPool", "win_rate", "Личный WR")}
-              ${sortTh("teamPool", "meta_win_rate", "В мете")}
+              ${sortTh("teamPool", "meta_win_rate", `В мете · POS ${selPlayer.slot}`)}
               ${sortTh("teamPool", "synergy_score", "Связка с командой")}
               ${sortTh("teamPool", "score", "Вердикт")}
             </tr>
@@ -803,7 +803,9 @@ async function renderTeam(view) {
                 <td><div class="hero-cell"><img class="hero-icon" src="${esc(r.icon)}" alt="" /><span style="${r.is_picked ? "color:#f0b429;" : ""}">${esc(r.hero_name)}</span></div></td>
                 <td class="text-muted">${r.match_count} игр · ${esc(r.experience_label)}</td>
                 <td>${renderWrBar(r.win_rate, false)}</td>
-                <td>${r.meta_win_rate != null ? `<span class="fw-700" style="color:${wrColor(r.meta_win_rate).txt}">${r.meta_win_rate.toFixed(1)}%</span>` : `<span class="text-muted">—</span>`}</td>
+                <td>${r.role_fit !== false && r.meta_win_rate != null
+                  ? `<span class="fw-700" style="color:${wrColor(r.meta_win_rate).txt}" title="Винрейт на POS ${selPlayer.slot} (${esc(selPlayer.role)})${r.role_share_pct != null ? ` · доля роли ${r.role_share_pct}%` : ""}">${r.meta_win_rate.toFixed(1)}%</span>${r.meta_tier ? `<span class="badge tier-${esc(r.meta_tier)}" style="margin-left:5px;padding:1px 5px;font-size:10px;">${esc(r.meta_tier)}</span>` : ""}`
+                  : `<span class="text-muted" style="font-size:11.5px;" title="${r.role_fit === false ? `Не играется на POS ${selPlayer.slot} (${r.role_share_pct ?? 0}%) · Мейн: ${esc(r.main_role_name || "другая роль")}` : "Нет данных меты"}">${r.role_fit === false ? `Не POS ${selPlayer.slot}` : "—"}</span>`}</td>
                 <td style="color:${r.synergy_short.startsWith("В стаке тяжело") ? "#ff7b7b" : (r.synergy_short.startsWith("Топ связка") || r.synergy_score >= 3 ? "#56e37a" : "#7dd3fc")};font-weight:600;">${esc(r.synergy_short)}</td>
                 <td class="fw-700" style="color:${r.verdict_color};">${esc(r.verdict_label)} <span class="muted-label" style="font-size:11px;">(${r.score})</span></td>
               </tr>
