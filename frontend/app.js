@@ -27,6 +27,7 @@ const state = {
   teamSearch: "",
   // Matches state
   matchesSubview: "list", // "list" | "analytics"
+  matchChartMode: "nw",   // "nw" | "wr" | "kills"
   matchesScope: "ALL",
   matchesSteamId: 0,
   matchesMode: "ALL",
@@ -747,27 +748,564 @@ async function openRosterModal(prefillSlot = 1) {
 }
 
 // ------------------------------------------------------------------
-// 4. MATCHES & TEAM ERRORS
+// 4. MATCHES & TEAM ERRORS (Interactive Charts & Full Statistics)
 // ------------------------------------------------------------------
-function buildNwSvg(nwLeads, xpLeads) {
-  if (!nwLeads?.length) return `<div class="muted-label" style="padding:20px;text-align:center;">Нет графика преимуществ для этого матча</div>`;
-  const w = 620, h = 170, pad = 20;
-  const maxVal = Math.max(5000, ...nwLeads.map(Math.abs), ...(xpLeads || []).map(Math.abs));
-  const stepX = (w - pad * 2) / Math.max(1, nwLeads.length - 1);
-  const midY = h / 2;
-  const toY = (v) => midY - (v / maxVal) * (midY - 14);
-  const pts = (arr) => arr.map((v, i) => `${(pad + i * stepX).toFixed(1)},${toY(v).toFixed(1)}`).join(" ");
-  const nwPts = pts(nwLeads);
-  const xpPts = xpLeads?.length === nwLeads.length ? pts(xpLeads) : "";
-  const lastNw = nwLeads[nwLeads.length - 1] || 0;
+function fmtSignedK(v) {
+  const n = Number(v || 0);
+  const sign = n > 0 ? "+" : n < 0 ? "−" : "";
+  const abs = Math.abs(n);
+  return abs >= 1000 ? `${sign}${(abs / 1000).toFixed(1)}k` : `${sign}${Math.round(abs)}`;
+}
+
+function buildMatchChartHtml(detail, mode) {
+  const nw = detail.nw_leads || [];
+  const xp = detail.xp_leads || [];
+  const wr = detail.win_rates || [];
+  const okRaw = detail.our_kills_by_min || [];
+  const ekRaw = detail.enemy_kills_by_min || [];
+  const toCum = (arr) => {
+    if (!arr.length) return [];
+    const isNonDec = arr.every((v, i) => i === 0 || v >= arr[i - 1]);
+    if (isNonDec && arr[arr.length - 1] >= 12) return arr;
+    let s = 0;
+    return arr.map((v) => (s += Number(v || 0)));
+  };
+  const ok = toCum(okRaw);
+  const ek = toCum(ekRaw);
+  const hasNw = nw.length >= 2;
+  const hasWr = wr.length >= 2;
+  const hasKills = ok.length >= 2 && ek.length >= 2;
+
+  let activeMode = mode;
+  if (activeMode === "wr" && !hasWr) activeMode = "nw";
+  if (activeMode === "kills" && !hasKills) activeMode = "nw";
+
+  if (!hasNw && !hasWr && !hasKills) {
+    return `<div class="chart-box"><div class="muted-label" style="padding:20px;text-align:center;">Нет поминутных графиков для этого матча (матч не разобран STRATZ).</div></div>`;
+  }
+
+  const w = 680, h = 230, padL = 48, padR = 16, padT = 20, padB = 28;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const uid = `mc${detail.match_id}_${activeMode}`;
+
+  let svgInner = "";
+  let legendHtml = "";
+  let count = 0;
+
+  if (activeMode === "nw") {
+    count = nw.length;
+    const rawMax = Math.max(4000, ...nw.map(Math.abs), ...xp.map(Math.abs));
+    const stepK = rawMax <= 10000 ? 5000 : rawMax <= 25000 ? 10000 : 15000;
+    const maxVal = Math.ceil(rawMax / stepK) * stepK;
+    const midY = padT + plotH / 2;
+    const toX = (i) => padL + (i / Math.max(1, count - 1)) * plotW;
+    const toY = (v) => midY - (v / maxVal) * (plotH / 2);
+
+    const gridVals = [maxVal, maxVal / 2, 0, -maxVal / 2, -maxVal];
+    const gridSvg = gridVals.map((gv) => {
+      const y = toY(gv);
+      const isZero = gv === 0;
+      const lbl = gv === 0 ? "0" : `${gv > 0 ? "+" : "−"}${Math.round(Math.abs(gv) / 1000)}k`;
+      return `
+        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="${isZero ? "#475569" : "#1e293b"}" stroke-width="${isZero ? 1.3 : 1}" ${isZero ? 'stroke-dasharray="4 4"' : ""} />
+        <text x="${padL - 7}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="#7c8ea6" font-size="10">${lbl}</text>`;
+    }).join("");
+
+    const xStep = count > 45 ? 10 : 5;
+    let xTicks = "";
+    for (let m = 0; m < count; m += xStep) {
+      const x = toX(m);
+      xTicks += `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="#17202d" stroke-width="1" />
+        <text x="${x.toFixed(1)}" y="${h - 8}" text-anchor="middle" fill="#7c8ea6" font-size="10">${m}м</text>`;
+    }
+
+    const nwPts = nw.map((v, i) => `${toX(i).toFixed(1)},${toY(v).toFixed(1)}`).join(" ");
+    const areaPts = `${toX(0).toFixed(1)},${midY.toFixed(1)} ${nwPts} ${toX(count - 1).toFixed(1)},${midY.toFixed(1)}`;
+    const xpPts = xp.length === count ? xp.map((v, i) => `${toX(i).toFixed(1)},${toY(v).toFixed(1)}`).join(" ") : "";
+
+    const peakMin = detail.team_totals?.peak_min ?? 0;
+    const peakVal = detail.team_totals?.peak_nw ?? 0;
+    const peakDot = peakVal >= 2500 && peakMin < count
+      ? `<circle cx="${toX(peakMin).toFixed(1)}" cy="${toY(peakVal).toFixed(1)}" r="4" fill="#56e37a" stroke="#0d131c" stroke-width="1.5" />` : "";
+
+    svgInner = `
+      <defs>
+        <linearGradient id="${uid}_pos" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#2ea043" stop-opacity="0.45" />
+          <stop offset="100%" stop-color="#2ea043" stop-opacity="0.04" />
+        </linearGradient>
+        <linearGradient id="${uid}_neg" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#d9534f" stop-opacity="0.04" />
+          <stop offset="100%" stop-color="#d9534f" stop-opacity="0.45" />
+        </linearGradient>
+        <clipPath id="${uid}_clip_pos"><rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH / 2}" /></clipPath>
+        <clipPath id="${uid}_clip_neg"><rect x="${padL}" y="${midY}" width="${plotW}" height="${plotH / 2}" /></clipPath>
+      </defs>
+      ${gridSvg}${xTicks}
+      <polygon points="${areaPts}" fill="url(#${uid}_pos)" clip-path="url(#${uid}_clip_pos)" />
+      <polygon points="${areaPts}" fill="url(#${uid}_neg)" clip-path="url(#${uid}_clip_neg)" />
+      ${xpPts ? `<polyline fill="none" stroke="#38bdf8" stroke-width="1.6" stroke-dasharray="4 3" stroke-opacity="0.85" points="${xpPts}" />` : ""}
+      <polyline fill="none" stroke="#56e37a" stroke-width="2.3" points="${nwPts}" clip-path="url(#${uid}_clip_pos)" />
+      <polyline fill="none" stroke="#ff7b7b" stroke-width="2.3" points="${nwPts}" clip-path="url(#${uid}_clip_neg)" />
+      ${peakDot}
+      <line id="mc-cross" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3 3" opacity="0" />
+      <circle id="mc-dot1" cx="0" cy="0" r="4.5" fill="#f0b429" stroke="#0b1018" stroke-width="1.6" opacity="0" />
+      <circle id="mc-dot2" cx="0" cy="0" r="3.5" fill="#38bdf8" stroke="#0b1018" stroke-width="1.4" opacity="0" />
+    `;
+    legendHtml = `
+      <span><span class="legend-dot" style="background:#56e37a;"></span>Золото (мы ведём)</span>
+      <span><span class="legend-dot" style="background:#ff7b7b;"></span>Золото (враги ведут)</span>
+      ${xpPts ? `<span><span class="legend-dot" style="background:#38bdf8;"></span>Опыт (XP)</span>` : ""}
+    `;
+  } else if (activeMode === "wr") {
+    count = wr.length;
+    const toX = (i) => padL + (i / Math.max(1, count - 1)) * plotW;
+    const toY = (v) => padT + (1 - Math.max(0, Math.min(100, v)) / 100) * plotH;
+    const midY = toY(50);
+
+    const gridSvg = [100, 75, 50, 25, 0].map((gv) => {
+      const y = toY(gv);
+      const isMid = gv === 50;
+      return `
+        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="${isMid ? "#475569" : "#1e293b"}" stroke-width="${isMid ? 1.3 : 1}" ${isMid ? 'stroke-dasharray="4 4"' : ""} />
+        <text x="${padL - 7}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="#7c8ea6" font-size="10">${gv}%</text>`;
+    }).join("");
+
+    const xStep = count > 45 ? 10 : 5;
+    let xTicks = "";
+    for (let m = 0; m < count; m += xStep) {
+      const x = toX(m);
+      xTicks += `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="#17202d" stroke-width="1" />
+        <text x="${x.toFixed(1)}" y="${h - 8}" text-anchor="middle" fill="#7c8ea6" font-size="10">${m}м</text>`;
+    }
+
+    const pts = wr.map((v, i) => `${toX(i).toFixed(1)},${toY(v).toFixed(1)}`).join(" ");
+    const areaPts = `${toX(0).toFixed(1)},${midY.toFixed(1)} ${pts} ${toX(count - 1).toFixed(1)},${midY.toFixed(1)}`;
+    svgInner = `
+      <defs>
+        <linearGradient id="${uid}_pos" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#2ea043" stop-opacity="0.45" />
+          <stop offset="100%" stop-color="#2ea043" stop-opacity="0.04" />
+        </linearGradient>
+        <linearGradient id="${uid}_neg" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#d9534f" stop-opacity="0.04" />
+          <stop offset="100%" stop-color="#d9534f" stop-opacity="0.45" />
+        </linearGradient>
+        <clipPath id="${uid}_clip_pos"><rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH / 2}" /></clipPath>
+        <clipPath id="${uid}_clip_neg"><rect x="${padL}" y="${midY}" width="${plotW}" height="${plotH / 2}" /></clipPath>
+      </defs>
+      ${gridSvg}${xTicks}
+      <polygon points="${areaPts}" fill="url(#${uid}_pos)" clip-path="url(#${uid}_clip_pos)" />
+      <polygon points="${areaPts}" fill="url(#${uid}_neg)" clip-path="url(#${uid}_clip_neg)" />
+      <polyline fill="none" stroke="#56e37a" stroke-width="2.3" points="${pts}" clip-path="url(#${uid}_clip_pos)" />
+      <polyline fill="none" stroke="#ff7b7b" stroke-width="2.3" points="${pts}" clip-path="url(#${uid}_clip_neg)" />
+      <line id="mc-cross" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3 3" opacity="0" />
+      <circle id="mc-dot1" cx="0" cy="0" r="4.5" fill="#f0b429" stroke="#0b1018" stroke-width="1.6" opacity="0" />
+    `;
+    legendHtml = `
+      <span><span class="legend-dot" style="background:#56e37a;"></span>Шанс победы > 50%</span>
+      <span><span class="legend-dot" style="background:#ff7b7b;"></span>Шанс победы < 50%</span>
+    `;
+  } else {
+    count = Math.min(ok.length, ek.length);
+    const maxK = Math.max(10, ...ok.slice(0, count), ...ek.slice(0, count));
+    const ceilK = Math.ceil(maxK / 10) * 10;
+    const toX = (i) => padL + (i / Math.max(1, count - 1)) * plotW;
+    const toY = (v) => padT + (1 - v / ceilK) * plotH;
+
+    const gridSvg = [ceilK, Math.round(ceilK * 0.75), Math.round(ceilK * 0.5), Math.round(ceilK * 0.25), 0].map((gv) => {
+      const y = toY(gv);
+      return `
+        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="#1e293b" stroke-width="1" />
+        <text x="${padL - 7}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="#7c8ea6" font-size="10">${gv}</text>`;
+    }).join("");
+
+    const xStep = count > 45 ? 10 : 5;
+    let xTicks = "";
+    for (let m = 0; m < count; m += xStep) {
+      const x = toX(m);
+      xTicks += `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="#17202d" stroke-width="1" />
+        <text x="${x.toFixed(1)}" y="${h - 8}" text-anchor="middle" fill="#7c8ea6" font-size="10">${m}м</text>`;
+    }
+
+    const okPts = ok.slice(0, count).map((v, i) => `${toX(i).toFixed(1)},${toY(v).toFixed(1)}`).join(" ");
+    const ekPts = ek.slice(0, count).map((v, i) => `${toX(i).toFixed(1)},${toY(v).toFixed(1)}`).join(" ");
+    svgInner = `
+      ${gridSvg}${xTicks}
+      <polyline fill="none" stroke="#ff7b7b" stroke-width="2" stroke-opacity="0.85" points="${ekPts}" />
+      <polyline fill="none" stroke="#56e37a" stroke-width="2.4" points="${okPts}" />
+      <line id="mc-cross" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3 3" opacity="0" />
+      <circle id="mc-dot1" cx="0" cy="0" r="4.2" fill="#56e37a" stroke="#0b1018" stroke-width="1.5" opacity="0" />
+      <circle id="mc-dot2" cx="0" cy="0" r="4.2" fill="#ff7b7b" stroke="#0b1018" stroke-width="1.5" opacity="0" />
+    `;
+    legendHtml = `
+      <span><span class="legend-dot" style="background:#56e37a;"></span>Убийства нашей команды</span>
+      <span><span class="legend-dot" style="background:#ff7b7b;"></span>Убийства врагов</span>
+    `;
+  }
+
   return `
-    <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:175px;background:#0e141c;border:1px solid #202c3d;border-radius:8px;">
-      <line x1="${pad}" y1="${midY}" x2="${w - pad}" y2="${midY}" stroke="#334155" stroke-dasharray="4 4" />
-      <text x="6" y="16" fill="#64748b" font-size="10">+${Math.round(maxVal / 1000)}k</text>
-      <text x="6" y="${h - 6}" fill="#64748b" font-size="10">-${Math.round(maxVal / 1000)}k</text>
-      ${xpPts ? `<polyline fill="none" stroke="#38bdf8" stroke-width="1.5" stroke-opacity="0.7" points="${xpPts}" />` : ""}
-      <polyline fill="none" stroke="${lastNw >= 0 ? "#56e37a" : "#ff7b7b"}" stroke-width="2.4" points="${nwPts}" />
-    </svg>`;
+    <div class="chart-box" id="match-chart-box">
+      <div class="page-header" style="gap:8px;">
+        <div class="pill-group">
+          ${hasNw ? `<button type="button" class="pill-btn ${activeMode === "nw" ? "active" : ""}" data-mchart="nw">Золото и Опыт</button>` : ""}
+          ${hasWr ? `<button type="button" class="pill-btn ${activeMode === "wr" ? "active" : ""}" data-mchart="wr">Шанс победы</button>` : ""}
+          ${hasKills ? `<button type="button" class="pill-btn ${activeMode === "kills" ? "active" : ""}" data-mchart="kills">Убийства</button>` : ""}
+        </div>
+        <div class="chart-legend">${legendHtml}</div>
+      </div>
+      <div class="chart-svg-wrap" id="match-chart-wrap" data-mode="${activeMode}">
+        <svg class="chart-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid meet">
+          ${svgInner}
+          <rect id="mc-hit" x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair;" />
+        </svg>
+        <div class="chart-tooltip hidden" id="mc-tooltip"></div>
+      </div>
+      <div class="muted-label" style="font-size:11px;">Наведите курсор на график, чтобы увидеть точные показатели по минутам</div>
+    </div>`;
+}
+
+function wireMatchChartHover(root, detail) {
+  const wrap = root.querySelector("#match-chart-wrap");
+  if (!wrap) return;
+  const mode = wrap.dataset.mode || "nw";
+  const hit = wrap.querySelector("#mc-hit");
+  const cross = wrap.querySelector("#mc-cross");
+  const dot1 = wrap.querySelector("#mc-dot1");
+  const dot2 = wrap.querySelector("#mc-dot2");
+  const tip = wrap.querySelector("#mc-tooltip");
+  if (!hit || !cross || !tip) return;
+
+  const nw = detail.nw_leads || [];
+  const xp = detail.xp_leads || [];
+  const wr = detail.win_rates || [];
+  const okRaw = detail.our_kills_by_min || [];
+  const ekRaw = detail.enemy_kills_by_min || [];
+  const toCum = (arr) => {
+    if (!arr.length) return [];
+    const isNonDec = arr.every((v, i) => i === 0 || v >= arr[i - 1]);
+    if (isNonDec && arr[arr.length - 1] >= 12) return arr;
+    let s = 0;
+    return arr.map((v) => (s += Number(v || 0)));
+  };
+  const ok = toCum(okRaw);
+  const ek = toCum(ekRaw);
+  const count = mode === "nw" ? nw.length : (mode === "wr" ? wr.length : Math.min(ok.length, ek.length));
+  if (count < 2) return;
+
+  const w = 680, h = 230, padL = 48, padR = 16, padT = 20, padB = 28;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const midY = padT + plotH / 2;
+
+  const rawMax = Math.max(4000, ...nw.map(Math.abs), ...xp.map(Math.abs));
+  const stepK = rawMax <= 10000 ? 5000 : rawMax <= 25000 ? 10000 : 15000;
+  const maxVal = Math.ceil(rawMax / stepK) * stepK;
+  const ceilK = Math.ceil(Math.max(10, ...ok.slice(0, count), ...ek.slice(0, count)) / 10) * 10;
+
+  const updateAtClientX = (clientX) => {
+    const rect = hit.getBoundingClientRect();
+    const rel = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+    const idx = Math.round(rel * (count - 1));
+    const xSvg = padL + (idx / Math.max(1, count - 1)) * plotW;
+
+    cross.setAttribute("x1", xSvg.toFixed(1));
+    cross.setAttribute("x2", xSvg.toFixed(1));
+    cross.setAttribute("opacity", "1");
+
+    const lines = [`<b>${idx}:00</b>`];
+    if (mode === "nw") {
+      const y1 = midY - (nw[idx] / maxVal) * (plotH / 2);
+      dot1?.setAttribute("cx", xSvg.toFixed(1));
+      dot1?.setAttribute("cy", y1.toFixed(1));
+      dot1?.setAttribute("opacity", "1");
+      lines.push(`Золото: <b style="color:${nw[idx] >= 0 ? "#56e37a" : "#ff7b7b"}">${fmtSignedK(nw[idx])}</b>`);
+      if (xp.length === count) {
+        const y2 = midY - (xp[idx] / maxVal) * (plotH / 2);
+        dot2?.setAttribute("cx", xSvg.toFixed(1));
+        dot2?.setAttribute("cy", y2.toFixed(1));
+        dot2?.setAttribute("opacity", "1");
+        lines.push(`Опыт: <b style="color:#38bdf8">${fmtSignedK(xp[idx])}</b>`);
+      }
+      if (wr[idx] !== undefined) lines.push(`Шанс победы: <b>${Math.round(wr[idx])}%</b>`);
+    } else if (mode === "wr") {
+      const y1 = padT + (1 - Math.max(0, Math.min(100, wr[idx])) / 100) * plotH;
+      dot1?.setAttribute("cx", xSvg.toFixed(1));
+      dot1?.setAttribute("cy", y1.toFixed(1));
+      dot1?.setAttribute("opacity", "1");
+      lines.push(`Шанс победы: <b style="color:${wr[idx] >= 50 ? "#56e37a" : "#ff7b7b"}">${Math.round(wr[idx])}%</b>`);
+      if (nw[idx] !== undefined) lines.push(`Золото: <b>${fmtSignedK(nw[idx])}</b>`);
+    } else {
+      const y1 = padT + (1 - ok[idx] / ceilK) * plotH;
+      const y2 = padT + (1 - ek[idx] / ceilK) * plotH;
+      dot1?.setAttribute("cx", xSvg.toFixed(1));
+      dot1?.setAttribute("cy", y1.toFixed(1));
+      dot1?.setAttribute("opacity", "1");
+      dot2?.setAttribute("cx", xSvg.toFixed(1));
+      dot2?.setAttribute("cy", y2.toFixed(1));
+      dot2?.setAttribute("opacity", "1");
+      lines.push(`Мы: <b style="color:#56e37a">${ok[idx]}</b> · Враги: <b style="color:#ff7b7b">${ek[idx]}</b>`);
+    }
+    tip.innerHTML = lines.join(" &nbsp;·&nbsp; ");
+    tip.classList.remove("hidden");
+  };
+
+  hit.addEventListener("mousemove", (e) => updateAtClientX(e.clientX));
+  hit.addEventListener("touchmove", (e) => { if (e.touches[0]) updateAtClientX(e.touches[0].clientX); }, { passive: true });
+  hit.addEventListener("mouseleave", () => {
+    cross.setAttribute("opacity", "0");
+    dot1?.setAttribute("opacity", "0");
+    dot2?.setAttribute("opacity", "0");
+    tip.classList.add("hidden");
+  });
+}
+
+function buildMatchTotalsHtml(detail) {
+  const tt = detail.team_totals;
+  if (!tt) return "";
+  const tug = (label, a, b, fmt = (x) => String(x)) => {
+    const sum = Math.max(1, a + b);
+    const pA = Math.round((a / sum) * 100);
+    return `
+      <div class="tug-card">
+        <div class="muted-label" style="font-size:11px;">${label}</div>
+        <div style="display:flex;justify-content:space-between;font-size:12.5px;font-weight:800;">
+          <span class="text-green">${fmt(a)}</span>
+          <span class="text-red">${fmt(b)}</span>
+        </div>
+        <div class="tug-bar">
+          <div class="tug-left" style="width:${pA}%;"></div>
+          <div class="tug-right" style="width:${100 - pA}%;"></div>
+        </div>
+      </div>`;
+  };
+  const fk = (v) => `${(v / 1000).toFixed(1)}k`;
+  return `
+    <div class="grid-5">
+      ${tug("Счёт убийств", tt.our_kills, tt.enemy_kills)}
+      ${tug("Общий NetWorth", tt.our_nw, tt.enemy_nw, fk)}
+      ${tug("Урон по героям", tt.our_hdmg, tt.enemy_hdmg, fk)}
+      ${tug("Урон по вышкам", tt.our_tdmg, tt.enemy_tdmg, fk)}
+      <div class="tug-card">
+        <div class="muted-label" style="font-size:11px;">Пик / Просадка NW</div>
+        <div style="font-size:12px;font-weight:800;">
+          <span class="text-green">${fmtSignedK(tt.peak_nw)}</span> <span class="muted-label">(${tt.peak_min}м)</span>
+        </div>
+        <div style="font-size:11.5px;font-weight:700;">
+          <span class="text-red">${fmtSignedK(tt.trough_nw)}</span> <span class="muted-label">(${tt.trough_min}м)</span>
+        </div>
+      </div>
+    </div>`;
+}
+
+function buildMatchScoreboardHtml(detail) {
+  const allP = [...(detail.allies || []), ...(detail.enemies || [])];
+  if (!allP.length) return "";
+  const maxHdmg = Math.max(1, ...allP.map((p) => p.hero_damage || 0));
+  const maxTdmg = Math.max(1, ...allP.map((p) => p.tower_damage || 0));
+  const posShort = { POSITION_1: "Pos 1", POSITION_2: "Pos 2", POSITION_3: "Pos 3", POSITION_4: "Pos 4", POSITION_5: "Pos 5" };
+
+  const renderRows = (list, isAlly) => list.map((p) => {
+    const hdPct = Math.round(((p.hero_damage || 0) / maxHdmg) * 100);
+    const tdPct = Math.round(((p.tower_damage || 0) / maxTdmg) * 100);
+    return `
+      <tr class="${p.is_our_stack ? "selected-row" : ""}">
+        <td>
+          <div class="hero-cell">
+            <img class="hero-icon-sm" src="${esc(p.hero_icon)}" alt="${esc(p.hero_name)}" />
+            <div style="min-width:0;">
+              <div class="fw-700" style="font-size:12px;${p.is_our_stack ? "color:var(--gold);" : ""}">${esc(isAlly ? (p.alias_name || p.persona_name) : (p.persona_name || p.alias_name))}</div>
+              <div class="muted-label" style="font-size:10.5px;">${esc(p.hero_name)}${posShort[p.position] ? ` · ${posShort[p.position]}` : ""}</div>
+            </div>
+          </div>
+        </td>
+        <td class="fw-700" style="white-space:nowrap;">${p.kills} / <span class="text-red">${p.deaths}</span> / ${p.assists}</td>
+        <td class="text-gold fw-700" style="white-space:nowrap;">${((p.networth || 0) / 1000).toFixed(1)}k</td>
+        <td style="white-space:nowrap;">${p.gpm || 0} / <span class="muted-label">${p.xpm || 0}</span></td>
+        <td style="white-space:nowrap;">${p.last_hits || 0} / <span class="muted-label">${p.denies || 0}</span></td>
+        <td class="metric-bar-cell">
+          <div style="font-size:11.5px;font-weight:700;">${((p.hero_damage || 0) / 1000).toFixed(1)}k</div>
+          <div class="metric-bar-track"><div class="metric-bar-fill" style="width:${hdPct}%;background:#ff8b5c;"></div></div>
+        </td>
+        <td class="metric-bar-cell">
+          <div style="font-size:11.5px;font-weight:700;">${((p.tower_damage || 0) / 1000).toFixed(1)}k</div>
+          <div class="metric-bar-track"><div class="metric-bar-fill" style="width:${tdPct}%;background:#f0b429;"></div></div>
+        </td>
+        <td class="fw-800 ${p.imp >= 0 ? "text-green" : "text-red"}">${p.imp >= 0 ? "+" : ""}${p.imp}</td>
+        <td>
+          <div style="display:flex;gap:3px;flex-wrap:nowrap;">
+            ${(p.items || []).slice(0, 6).map((it) => `<img class="item-icon-sm" src="${esc(it.icon)}" alt="" />`).join("")}
+          </div>
+        </td>
+      </tr>`;
+  }).join("");
+
+  return `
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      <div class="fw-700" style="font-size:13px;">Полная статистика матча (10 игроков)</div>
+      <div class="data-table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr><th>Игрок / Герой</th><th>K / D / A</th><th>NW</th><th>GPM / XPM</th><th>LH / DN</th><th>Урон героям</th><th>Вышки</th><th>IMP</th><th>Сборка</th></tr>
+          </thead>
+          <tbody>
+            <tr><td colspan="9" style="background:rgba(46,160,67,0.12);color:#56e37a;font-weight:800;font-size:11.5px;padding:6px 12px;">НАША КОМАНДА (${detail.team_totals?.our_kills ?? 0} убийств · Средний GPM ${detail.team_totals?.our_avg_gpm ?? 0})</td></tr>
+            ${renderRows(detail.allies || [], true)}
+            <tr><td colspan="9" style="background:rgba(217,83,79,0.12);color:#ff7b7b;font-weight:800;font-size:11.5px;padding:6px 12px;">ВРАГИ (${detail.team_totals?.enemy_kills ?? 0} убийств · Средний GPM ${detail.team_totals?.enemy_avg_gpm ?? 0})</td></tr>
+            ${renderRows(detail.enemies || [], false)}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function buildRollingWrChartHtml(charts) {
+  const pts = charts?.rolling_wr || [];
+  if (pts.length < 3) {
+    return `<div class="chart-box"><div class="fw-700">Динамика винрейта команды</div><div class="muted-label" style="padding:20px;text-align:center;">Недостаточно матчей для графика динамики</div></div>`;
+  }
+  const w = 560, h = 215, padL = 42, padR = 14, padT = 18, padB = 26;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const toX = (i) => padL + (i / Math.max(1, pts.length - 1)) * plotW;
+  const toY = (v) => padT + (1 - Math.max(0, Math.min(100, v)) / 100) * plotH;
+  const midY = toY(50);
+
+  const gridSvg = [100, 75, 50, 25, 0].map((gv) => {
+    const y = toY(gv);
+    const isMid = gv === 50;
+    return `
+      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="${isMid ? "#475569" : "#1e293b"}" stroke-width="${isMid ? 1.3 : 1}" ${isMid ? 'stroke-dasharray="4 4"' : ""} />
+      <text x="${padL - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="#7c8ea6" font-size="10">${gv}%</text>`;
+  }).join("");
+
+  const polyPts = pts.map((p, i) => `${toX(i).toFixed(1)},${toY(p.wr).toFixed(1)}`).join(" ");
+  const areaPts = `${toX(0).toFixed(1)},${midY.toFixed(1)} ${polyPts} ${toX(pts.length - 1).toFixed(1)},${midY.toFixed(1)}`;
+  const last = pts[pts.length - 1];
+
+  return `
+    <div class="chart-box">
+      <div class="page-header">
+        <div>
+          <div class="fw-700" style="font-size:14px;">Динамика винрейта (скользящее окно ${charts.window_size} игр)</div>
+          <div class="muted-label">Хронологически от старых матчей к последним · Текущее окно: <b style="color:${wrColor(last.wr).txt}">${last.wr.toFixed(0)}%</b></div>
+        </div>
+      </div>
+      <div class="chart-svg-wrap" id="rolling-wr-wrap">
+        <svg class="chart-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid meet">
+          <defs>
+            <linearGradient id="rwr_pos" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#2ea043" stop-opacity="0.45" />
+              <stop offset="100%" stop-color="#2ea043" stop-opacity="0.04" />
+            </linearGradient>
+            <linearGradient id="rwr_neg" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#d9534f" stop-opacity="0.04" />
+              <stop offset="100%" stop-color="#d9534f" stop-opacity="0.45" />
+            </linearGradient>
+            <clipPath id="rwr_clip_pos"><rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH / 2}" /></clipPath>
+            <clipPath id="rwr_clip_neg"><rect x="${padL}" y="${midY}" width="${plotW}" height="${plotH / 2}" /></clipPath>
+          </defs>
+          ${gridSvg}
+          <text x="${padL}" y="${h - 7}" fill="#7c8ea6" font-size="10">Матч #${pts[0].idx}</text>
+          <text x="${padL + plotW / 2}" y="${h - 7}" text-anchor="middle" fill="#7c8ea6" font-size="10">Матч #${pts[Math.floor(pts.length / 2)].idx}</text>
+          <text x="${w - padR}" y="${h - 7}" text-anchor="end" fill="#7c8ea6" font-size="10">Матч #${last.idx} (свежий)</text>
+          <polygon points="${areaPts}" fill="url(#rwr_pos)" clip-path="url(#rwr_clip_pos)" />
+          <polygon points="${areaPts}" fill="url(#rwr_neg)" clip-path="url(#rwr_clip_neg)" />
+          <polyline fill="none" stroke="#56e37a" stroke-width="2.2" points="${polyPts}" clip-path="url(#rwr_clip_pos)" />
+          <polyline fill="none" stroke="#ff7b7b" stroke-width="2.2" points="${polyPts}" clip-path="url(#rwr_clip_neg)" />
+          <line id="rwr-cross" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3 3" opacity="0" />
+          <circle id="rwr-dot" cx="0" cy="0" r="4.5" fill="#f0b429" stroke="#0b1018" stroke-width="1.6" opacity="0" />
+          <rect id="rwr-hit" x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair;" />
+        </svg>
+        <div class="chart-tooltip hidden" id="rwr-tooltip"></div>
+      </div>
+    </div>`;
+}
+
+function wireRollingWrHover(root, charts) {
+  const wrap = root.querySelector("#rolling-wr-wrap");
+  const pts = charts?.rolling_wr || [];
+  if (!wrap || pts.length < 3) return;
+  const hit = wrap.querySelector("#rwr-hit");
+  const cross = wrap.querySelector("#rwr-cross");
+  const dot = wrap.querySelector("#rwr-dot");
+  const tip = wrap.querySelector("#rwr-tooltip");
+
+  const w = 560, h = 215, padL = 42, padR = 14, padT = 18, padB = 26;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+
+  const update = (clientX) => {
+    const rect = hit.getBoundingClientRect();
+    const rel = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+    const i = Math.round(rel * (pts.length - 1));
+    const p = pts[i];
+    const xSvg = padL + (i / Math.max(1, pts.length - 1)) * plotW;
+    const ySvg = padT + (1 - Math.max(0, Math.min(100, p.wr)) / 100) * plotH;
+    cross.setAttribute("x1", xSvg.toFixed(1));
+    cross.setAttribute("x2", xSvg.toFixed(1));
+    cross.setAttribute("opacity", "1");
+    dot.setAttribute("cx", xSvg.toFixed(1));
+    dot.setAttribute("cy", ySvg.toFixed(1));
+    dot.setAttribute("opacity", "1");
+    tip.innerHTML = `<b>Матч #${p.idx}</b> (${p.is_victory ? '<span style="color:#56e37a">WIN</span>' : '<span style="color:#ff7b7b">LOSS</span>'}) · WR за ${p.window} игр: <b style="color:${wrColor(p.wr).txt}">${p.wr.toFixed(0)}%</b>`;
+    tip.classList.remove("hidden");
+  };
+
+  hit.addEventListener("mousemove", (e) => update(e.clientX));
+  hit.addEventListener("touchmove", (e) => { if (e.touches[0]) update(e.touches[0].clientX); }, { passive: true });
+  hit.addEventListener("mouseleave", () => {
+    cross.setAttribute("opacity", "0");
+    dot.setAttribute("opacity", "0");
+    tip.classList.add("hidden");
+  });
+}
+
+function buildDurationBarChartHtml(buckets) {
+  if (!buckets?.length) return "";
+  const w = 500, h = 215, padL = 38, padR = 12, padT = 24, padB = 42;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const toY = (v) => padT + (1 - Math.max(0, Math.min(100, v)) / 100) * plotH;
+  const colW = plotW / buckets.length;
+  const barW = Math.min(54, colW * 0.56);
+
+  const gridSvg = [100, 75, 50, 25, 0].map((gv) => {
+    const y = toY(gv);
+    const isMid = gv === 50;
+    return `
+      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="${isMid ? "#64748b" : "#1e293b"}" stroke-width="${isMid ? 1.3 : 1}" ${isMid ? 'stroke-dasharray="4 4"' : ""} />
+      <text x="${padL - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="#7c8ea6" font-size="10">${gv}%</text>`;
+  }).join("");
+
+  const barsSvg = buckets.map((b, i) => {
+    const cx = padL + i * colW + colW / 2;
+    const x = cx - barW / 2;
+    const y = b.games ? toY(b.wr) : padT + plotH;
+    const bh = Math.max(b.games ? 4 : 0, (padT + plotH) - y);
+    const col = !b.games ? "#334155" : b.wr >= 53 ? "#2ea043" : b.wr < 47 ? "#d9534f" : "#38bdf8";
+    const txtCol = !b.games ? "#64748b" : b.wr >= 53 ? "#56e37a" : b.wr < 47 ? "#ff7b7b" : "#7dd3fc";
+    return `
+      <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="5" fill="${col}" fill-opacity="0.88" />
+      <text x="${cx.toFixed(1)}" y="${(y - 6).toFixed(1)}" text-anchor="middle" fill="${txtCol}" font-size="11.5" font-weight="800">${b.games ? Math.round(b.wr) + "%" : "—"}</text>
+      <text x="${cx.toFixed(1)}" y="${(h - 22).toFixed(1)}" text-anchor="middle" fill="#cbd5e1" font-size="11" font-weight="700">${esc(b.label)}</text>
+      <text x="${cx.toFixed(1)}" y="${(h - 8).toFixed(1)}" text-anchor="middle" fill="#7c8ea6" font-size="10">${b.games} игр</text>
+    `;
+  }).join("");
+
+  return `
+    <div class="chart-box">
+      <div>
+        <div class="fw-700" style="font-size:14px;">Винрейт по длительности матчей (темп команды)</div>
+        <div class="muted-label">На какой стадии игры команда побеждает чаще всего</div>
+      </div>
+      <div class="chart-svg-wrap">
+        <svg class="chart-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid meet">
+          ${gridSvg}${barsSvg}
+        </svg>
+      </div>
+    </div>`;
 }
 
 async function renderMatches(view) {
@@ -780,15 +1318,17 @@ async function renderMatches(view) {
     ? `Показано: ${listData.shown} (в БД: ${listData.total_in_db})`
     : `Матчей в БД: ${listData.shown}`;
 
+  let detail = null;
+  let analyticsCharts = null;
   let bodyHtml = "";
   if (state.matchesSubview === "list") {
     if (!state.matchesSelectedId || !listData.matches.some((m) => m.match_id === state.matchesSelectedId)) {
       state.matchesSelectedId = listData.matches[0]?.match_id || 0;
     }
-    const detail = state.matchesSelectedId ? await api(`/api/matches/${state.matchesSelectedId}`) : null;
+    detail = state.matchesSelectedId ? await api(`/api/matches/${state.matchesSelectedId}`) : null;
     bodyHtml = `
       <div class="matches-split">
-        <div class="data-table-wrap" style="max-height:72vh;overflow-y:auto;">
+        <div class="data-table-wrap" style="max-height:76vh;overflow-y:auto;">
           <table class="data-table">
             <thead><tr><th>Итог</th><th>Кто играл</th><th>Вердикт</th><th>Линии</th><th>Длит.</th></tr></thead>
             <tbody>
@@ -809,7 +1349,7 @@ async function renderMatches(view) {
           </table>
         </div>
 
-        <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="card" style="display:flex;flex-direction:column;gap:13px;">
           ${detail ? `
             <div class="page-header">
               <div>
@@ -818,7 +1358,10 @@ async function renderMatches(view) {
                 </div>
                 <div class="muted-label">Матч #${detail.match_id} · ${detail.team_is_radiant ? "Свет (Radiant)" : "Тьма (Dire)"} · ${fmtDur(detail.duration_seconds)} · ${esc(detail.actual_rank)} · ${esc(detail.report.verdict_reason)}</div>
               </div>
-              ${detail.draft_wr_pct ? `<div class="chip" style="text-align:center;padding:6px 12px;"><div class="muted-label">Драфт</div><div class="fw-800 text-green">${detail.draft_wr_pct.toFixed(0)}%</div></div>` : ""}
+              <div style="display:flex;gap:8px;align-items:center;">
+                ${detail.team_totals ? `<div class="chip" style="text-align:center;padding:5px 11px;"><div class="muted-label" style="font-size:10.5px;">Счёт</div><div class="fw-800"><span class="text-green">${detail.team_totals.our_kills}</span> : <span class="text-red">${detail.team_totals.enemy_kills}</span></div></div>` : ""}
+                ${detail.draft_wr_pct ? `<div class="chip" style="text-align:center;padding:5px 11px;"><div class="muted-label" style="font-size:10.5px;">Драфт</div><div class="fw-800" style="color:${wrColor(detail.draft_wr_pct).txt}">${detail.draft_wr_pct.toFixed(0)}%</div></div>` : ""}
+              </div>
             </div>
 
             <div class="match-teams-wrap">
@@ -849,13 +1392,15 @@ async function renderMatches(view) {
               </div>
             </div>
 
+            ${buildMatchTotalsHtml(detail)}
+
             <div class="grid-3">
               <div class="chip"><span class="muted-label">Easy Lane (Pos 1+5):</span> <span class="fw-700">${LANE_RU[detail.lanes.easy]}</span></div>
               <div class="chip"><span class="muted-label">Mid Lane (Pos 2):</span> <span class="fw-700">${LANE_RU[detail.lanes.mid]}</span></div>
               <div class="chip"><span class="muted-label">Hard Lane (Pos 3+4):</span> <span class="fw-700">${LANE_RU[detail.lanes.hard]}</span></div>
             </div>
 
-            ${buildNwSvg(detail.nw_leads, detail.xp_leads)}
+            ${buildMatchChartHtml(detail, state.matchChartMode)}
 
             <div class="grid-4">
               ${detail.report.stages.map((st) => `
@@ -866,14 +1411,18 @@ async function renderMatches(view) {
               `).join("")}
             </div>
 
-            <div style="display:flex;flex-direction:column;gap:5px;">
-              ${detail.report.mistakes.map((mk) => `
-                <div class="chip" style="padding:7px 10px;font-size:12px;">
-                  <span class="badge" style="background:${mk.severity === "high" ? "#3b171b" : "#1f2a38"};color:${mk.severity === "high" ? "#ff7b7b" : "#f0b429"};margin-right:8px;">${esc(mk.category)}</span>
-                  <span>${esc(mk.text)}</span>
-                </div>
-              `).join("")}
-            </div>
+            ${detail.report.mistakes?.length ? `
+              <div style="display:flex;flex-direction:column;gap:5px;">
+                <div class="fw-700" style="font-size:12.5px;">Ключевые моменты и ошибки матча</div>
+                ${detail.report.mistakes.map((mk) => `
+                  <div class="chip" style="padding:7px 10px;font-size:12px;">
+                    <span class="badge" style="background:${mk.severity === "high" ? "#3b171b" : "#1f2a38"};color:${mk.severity === "high" ? "#ff7b7b" : "#f0b429"};margin-right:8px;">${esc(mk.category)}</span>
+                    <span>${esc(mk.text)}</span>
+                  </div>
+                `).join("")}
+              </div>` : ""}
+
+            ${buildMatchScoreboardHtml(detail)}
           ` : `<div class="muted-label">Выберите матч слева.</div>`}
         </div>
       </div>`;
@@ -881,6 +1430,10 @@ async function renderMatches(view) {
     const anData = await api(`/api/matches/analytics/team?${qs}`);
     const an = anData.analytics;
     const hyp = anData.factors;
+    analyticsCharts = anData.charts || {};
+    const side = analyticsCharts.side_split || {};
+    const extra = analyticsCharts.summary_extra || {};
+    const topHeroes = analyticsCharts.top_heroes || [];
     const roleOverrides = anData.role_overrides || {};
     const profiles = an.player_profiles || [];
     if (!state.matchesSelectedPlayerSid || !profiles.some((p) => p.steam_account_id === state.matchesSelectedPlayerSid)) {
@@ -911,6 +1464,64 @@ async function renderMatches(view) {
         <div class="card"><div class="kpi-title">Сливы перевеса (Throw)</div><div class="kpi-value text-red">${an.throw_count} (${throwPct}%)</div><div class="kpi-sub">Из ${an.losses} поражений · Камбэков: ${an.comeback_count}</div></div>
         <div class="card"><div class="kpi-title">Урон по вышкам (Поб / Пор)</div><div class="kpi-value text-gold">${(an.avg_tower_dmg_wins / 1000).toFixed(1)}k vs ${(an.avg_tower_dmg_losses / 1000).toFixed(1)}k</div><div class="kpi-sub">Средний урон команды по строениям</div></div>
       </div>
+
+      <!-- Extended Team Statistics Strip -->
+      <div class="grid-4">
+        <div class="card">
+          <div class="kpi-title">Сторона: Свет vs Тьма</div>
+          <div class="kpi-value" style="font-size:18px;">
+            <span class="text-green">${side.radiant_games ? side.radiant_wr.toFixed(0) + "%" : "—"}</span>
+            <span class="muted-label" style="font-size:14px;"> vs </span>
+            <span class="text-red">${side.dire_games ? side.dire_wr.toFixed(0) + "%" : "—"}</span>
+          </div>
+          <div class="kpi-sub">Свет: ${side.radiant_games || 0} игр · Тьма: ${side.dire_games || 0} игр</div>
+        </div>
+        <div class="card">
+          <div class="kpi-title">Средняя длительность</div>
+          <div class="kpi-value" style="font-size:18px;">${extra.avg_dur_sec ? fmtDur(extra.avg_dur_sec) : "—"}</div>
+          <div class="kpi-sub">Поб: ${fmtDur(extra.avg_dur_win_sec)} · Пор: ${fmtDur(extra.avg_dur_loss_sec)}</div>
+        </div>
+        <div class="card">
+          <div class="kpi-title">Перевес NW к 10-й минуте</div>
+          <div class="kpi-value" style="font-size:18px;">
+            <span class="text-green">${extra.avg_nw10_win !== null && extra.avg_nw10_win !== undefined ? fmtSignedK(extra.avg_nw10_win) : "—"}</span>
+            <span class="muted-label" style="font-size:14px;"> / </span>
+            <span class="text-red">${extra.avg_nw10_loss !== null && extra.avg_nw10_loss !== undefined ? fmtSignedK(extra.avg_nw10_loss) : "—"}</span>
+          </div>
+          <div class="kpi-sub">Средний NW@10м в победах / поражениях</div>
+        </div>
+        <div class="card">
+          <div class="kpi-title">Средний счёт и IMP команды</div>
+          <div class="kpi-value" style="font-size:18px;">${extra.avg_our_kills ?? 0} – ${extra.avg_enemy_kills ?? 0}</div>
+          <div class="kpi-sub">Средний IMP: <b class="${(extra.avg_imp || 0) >= 0 ? "text-green" : "text-red"}">${(extra.avg_imp || 0) >= 0 ? "+" : ""}${extra.avg_imp ?? 0}</b> · Макс: ${fmtDur(extra.longest_sec)}</div>
+        </div>
+      </div>
+
+      <!-- Visual Team Charts (Rolling WR Trend + Winrate by Duration) -->
+      <div class="grid-2">
+        ${buildRollingWrChartHtml(analyticsCharts)}
+        ${buildDurationBarChartHtml(analyticsCharts.duration_buckets)}
+      </div>
+
+      ${topHeroes.length ? `
+        <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+          <div class="page-header">
+            <div class="section-title">Топ героев команды в выборке</div>
+            <span class="muted-label">Чаще всего пикались нашими игроками за выбранный период</span>
+          </div>
+          <div class="grid-4">
+            ${topHeroes.map((h) => `
+              <div class="top-hero-card">
+                <img class="hero-icon-lg" src="${esc(h.icon)}" alt="${esc(h.hero_name)}" />
+                <div style="min-width:0;flex:1;">
+                  <div class="fw-700" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(h.hero_name)}</div>
+                  <div style="font-size:12px;font-weight:800;color:${wrColor(h.wr).txt};">${h.wr.toFixed(0)}% WR <span class="muted-label" style="font-weight:600;">(${h.wins}В–${h.games - h.wins}П)</span></div>
+                  <div class="muted-label" style="font-size:11px;">KDA ${h.kda} · IMP ${h.avg_imp >= 0 ? "+" : ""}${h.avg_imp}</div>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        </div>` : ""}
 
       <div class="grid-2-asym">
         <div class="card" style="display:flex;flex-direction:column;gap:8px;">
@@ -1137,6 +1748,22 @@ async function renderMatches(view) {
   view.querySelectorAll("[data-match-id]").forEach((tr) => {
     tr.addEventListener("click", () => { state.matchesSelectedId = Number(tr.dataset.matchId); renderMatches(view); });
   });
+  const bindMatchChart = () => {
+    if (!detail) return;
+    wireMatchChartHover(view, detail);
+    view.querySelectorAll("[data-mchart]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.matchChartMode = btn.dataset.mchart;
+        const box = view.querySelector("#match-chart-box");
+        if (box) {
+          box.outerHTML = buildMatchChartHtml(detail, state.matchChartMode);
+          bindMatchChart();
+        }
+      });
+    });
+  };
+  bindMatchChart();
+  if (analyticsCharts) wireRollingWrHover(view, analyticsCharts);
   view.querySelectorAll("[data-an-player]").forEach((tr) => {
     tr.addEventListener("click", (e) => {
       if (e.target.closest("select")) return;

@@ -749,6 +749,149 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
         return effective, ui_selected
 
+    def _build_matches_charts(matches: list) -> dict[str, Any]:
+        # Хронологически: от самых старых к самым новым
+        chrono = sorted(matches, key=lambda x: (x.start_timestamp or 0, x.match_id))
+        n = len(chrono)
+        win_sz = 10 if n >= 25 else (5 if n >= 8 else max(1, min(3, n)))
+        rolling: list[dict[str, Any]] = []
+        if n > 0:
+            win_flags = [1 if m.is_victory else 0 for m in chrono]
+            prefix = [0]
+            for f in win_flags:
+                prefix.append(prefix[-1] + f)
+            for i in range(n):
+                start = max(0, i - win_sz + 1)
+                cnt = i - start + 1
+                w_cnt = prefix[i + 1] - prefix[start]
+                rolling.append(
+                    {
+                        "idx": i + 1,
+                        "match_id": chrono[i].match_id,
+                        "wr": round(w_cnt / cnt * 100.0, 1),
+                        "wins": w_cnt,
+                        "window": cnt,
+                        "is_victory": chrono[i].is_victory,
+                        "ts": chrono[i].start_timestamp,
+                    }
+                )
+            # Если точек > 120, равномерно прореживаем, сохраняя первую и последнюю
+            if len(rolling) > 120:
+                step = (len(rolling) - 1) / 119.0
+                rolling = [rolling[int(round(j * step))] for j in range(120)]
+
+        # Винрейт по длительности матчей
+        bucket_defs = [
+            ("< 25м", 0, 25 * 60),
+            ("25–35м", 25 * 60, 35 * 60),
+            ("35–45м", 35 * 60, 45 * 60),
+            ("45–55м", 45 * 60, 55 * 60),
+            ("55м+", 55 * 60, 10**9),
+        ]
+        duration_buckets: list[dict[str, Any]] = []
+        for lbl, lo, hi in bucket_defs:
+            sub = [m for m in matches if lo <= (m.duration_seconds or 0) < hi]
+            w_sub = sum(1 for m in sub if m.is_victory)
+            duration_buckets.append(
+                {
+                    "label": lbl,
+                    "games": len(sub),
+                    "wins": w_sub,
+                    "wr": round(w_sub / len(sub) * 100.0, 1) if sub else 0.0,
+                }
+            )
+
+        # Radiant vs Dire
+        rad = [m for m in matches if m.team_is_radiant]
+        dire = [m for m in matches if not m.team_is_radiant]
+        rad_w = sum(1 for m in rad if m.is_victory)
+        dire_w = sum(1 for m in dire if m.is_victory)
+        side_split = {
+            "radiant_games": len(rad),
+            "radiant_wins": rad_w,
+            "radiant_wr": round(rad_w / len(rad) * 100.0, 1) if rad else 0.0,
+            "dire_games": len(dire),
+            "dire_wins": dire_w,
+            "dire_wr": round(dire_w / len(dire) * 100.0, 1) if dire else 0.0,
+        }
+
+        # Сводные командные метрики
+        durs = [m.duration_seconds for m in matches if (m.duration_seconds or 0) > 0]
+        durs_w = [m.duration_seconds for m in matches if m.is_victory and (m.duration_seconds or 0) > 0]
+        durs_l = [m.duration_seconds for m in matches if (not m.is_victory) and (m.duration_seconds or 0) > 0]
+        nw10_w = [m.nw_lead_10m for m in matches if m.is_victory and m.nw_lead_10m is not None]
+        nw10_l = [m.nw_lead_10m for m in matches if (not m.is_victory) and m.nw_lead_10m is not None]
+
+        our_k_list: list[int] = []
+        en_k_list: list[int] = []
+        hero_agg: dict[int, dict[str, Any]] = {}
+        for m in matches:
+            all_p = m.all_players if m.all_players else m.players
+            allies_m = [p for p in all_p if p.is_radiant == m.team_is_radiant]
+            enemies_m = [p for p in all_p if p.is_radiant != m.team_is_radiant]
+            if allies_m:
+                our_k_list.append(sum(p.kills for p in allies_m))
+            if enemies_m:
+                en_k_list.append(sum(p.kills for p in enemies_m))
+            for p in m.players:
+                ha = hero_agg.setdefault(
+                    p.hero_id,
+                    {
+                        "hero_id": p.hero_id,
+                        "hero_name": p.hero_name,
+                        "icon": hero_icon_url(p.hero_internal_name),
+                        "games": 0,
+                        "wins": 0,
+                        "imp_sum": 0.0,
+                        "k": 0,
+                        "d": 0,
+                        "a": 0,
+                    },
+                )
+                ha["games"] += 1
+                ha["wins"] += 1 if m.is_victory else 0
+                ha["imp_sum"] += p.imp
+                ha["k"] += p.kills
+                ha["d"] += p.deaths
+                ha["a"] += p.assists
+
+        top_heroes = sorted(hero_agg.values(), key=lambda x: (x["games"], x["wins"]), reverse=True)[:8]
+        top_heroes_out = [
+            {
+                "hero_id": h["hero_id"],
+                "hero_name": h["hero_name"],
+                "icon": h["icon"],
+                "games": h["games"],
+                "wins": h["wins"],
+                "wr": round(h["wins"] / h["games"] * 100.0, 1),
+                "avg_imp": round(h["imp_sum"] / h["games"], 1),
+                "kda": round((h["k"] + h["a"]) / max(1, h["d"]), 2),
+            }
+            for h in top_heroes
+        ]
+
+        summary_extra = {
+            "avg_dur_sec": int(round(sum(durs) / len(durs))) if durs else 0,
+            "avg_dur_win_sec": int(round(sum(durs_w) / len(durs_w))) if durs_w else 0,
+            "avg_dur_loss_sec": int(round(sum(durs_l) / len(durs_l))) if durs_l else 0,
+            "longest_sec": max(durs) if durs else 0,
+            "shortest_sec": min(durs) if durs else 0,
+            "avg_nw10_win": int(round(sum(nw10_w) / len(nw10_w))) if nw10_w else None,
+            "avg_nw10_loss": int(round(sum(nw10_l) / len(nw10_l))) if nw10_l else None,
+            "avg_our_kills": round(sum(our_k_list) / len(our_k_list), 1) if our_k_list else 0.0,
+            "avg_enemy_kills": round(sum(en_k_list) / len(en_k_list), 1) if en_k_list else 0.0,
+            "avg_imp": round(sum(m.avg_imp for m in matches) / len(matches), 1) if matches else 0.0,
+        }
+
+        return {
+            "window_size": win_sz,
+            "rolling_wr": rolling,
+            "duration_buckets": duration_buckets,
+            "side_split": side_split,
+            "summary_extra": summary_extra,
+            "top_heroes": top_heroes_out,
+        }
+
     @app.get("/api/matches/analytics/team")
     def api_matches_analytics(
         scope: str = "ALL",
@@ -763,6 +906,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return {
             "analytics": dataclasses.asdict(an),
             "factors": dataclasses.asdict(hyp),
+            "charts": _build_matches_charts(matches),
             "role_overrides": ui_roles,
         }
 
@@ -829,6 +973,31 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             }
 
         easy_l, mid_l, hard_l = resolve_team_lanes(m)
+        peak_nw, peak_min = (0, 0)
+        trough_nw, trough_min = (0, 0)
+        if m.nw_leads:
+            peak_min, peak_nw = max(enumerate(m.nw_leads), key=lambda x: x[1])
+            trough_min, trough_nw = min(enumerate(m.nw_leads), key=lambda x: x[1])
+
+        team_totals = {
+            "our_kills": sum(p.kills for p in allies),
+            "enemy_kills": sum(p.kills for p in enemies),
+            "our_nw": sum(p.networth for p in allies),
+            "enemy_nw": sum(p.networth for p in enemies),
+            "our_hdmg": sum(p.hero_damage for p in allies),
+            "enemy_hdmg": sum(p.hero_damage for p in enemies),
+            "our_tdmg": sum(p.tower_damage for p in allies),
+            "enemy_tdmg": sum(p.tower_damage for p in enemies),
+            "our_avg_gpm": int(round(sum(p.gpm for p in allies) / max(1, len(allies)))),
+            "enemy_avg_gpm": int(round(sum(p.gpm for p in enemies) / max(1, len(enemies)))),
+            "our_avg_xpm": int(round(sum(p.xpm for p in allies) / max(1, len(allies)))),
+            "enemy_avg_xpm": int(round(sum(p.xpm for p in enemies) / max(1, len(enemies)))),
+            "peak_nw": peak_nw,
+            "peak_min": peak_min,
+            "trough_nw": trough_nw,
+            "trough_min": trough_min,
+        }
+
         return {
             "match_id": m.match_id,
             "is_victory": m.is_victory,
@@ -841,8 +1010,11 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "nw_leads": m.nw_leads,
             "xp_leads": m.xp_leads,
             "win_rates": m.win_rates,
+            "our_kills_by_min": m.our_kills_by_min,
+            "enemy_kills_by_min": m.enemy_kills_by_min,
             "events": m.events,
             "lanes": {"easy": easy_l, "mid": mid_l, "hard": hard_l},
+            "team_totals": team_totals,
             "allies": [_ser_player(p) for p in allies],
             "enemies": [_ser_player(p) for p in enemies],
             "report": dataclasses.asdict(rep),

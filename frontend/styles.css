@@ -839,6 +839,102 @@ body {
   border: 1px solid #2b222a;
 }
 
+/* ================================================================
+   Interactive Charts, Tooltips & Match Scoreboard Bars
+   ================================================================ */
+.chart-box {
+  background: var(--card-alt);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+.chart-svg-wrap {
+  position: relative;
+  width: 100%;
+  user-select: none;
+  touch-action: pan-y;
+}
+.chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+.chart-tooltip {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  background: rgba(13, 19, 28, 0.94);
+  border: 1px solid #354b66;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  color: #f8fafc;
+  pointer-events: none;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  z-index: 10;
+  white-space: nowrap;
+}
+[data-theme="light"] .chart-tooltip { background: rgba(255, 255, 255, 0.96); color: #0f172a; border-color: #94a3b8; }
+.chart-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.legend-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+
+/* Team Totals Tug-of-War Bars */
+.tug-card {
+  background: var(--chip);
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  padding: 8px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.tug-bar {
+  display: flex;
+  height: 6px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: #1b2432;
+  gap: 2px;
+}
+.tug-left { background: var(--green-bar); border-radius: 4px 0 0 4px; }
+.tug-right { background: var(--red-bar); border-radius: 0 4px 4px 0; }
+
+/* Inline Metric Bar inside Scoreboard Table */
+.metric-bar-cell { min-width: 78px; }
+.metric-bar-track { height: 4px; background: #1c2430; border-radius: 3px; overflow: hidden; margin-top: 3px; }
+.metric-bar-fill { height: 100%; border-radius: 3px; }
+
+/* Top Heroes Mini Cards (Team Analytics) */
+.top-hero-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--chip);
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  padding: 8px 10px;
+  min-width: 0;
+}
+
 /* Diverging Factor Waterfall (Draft P(Win)) */
 .waterfall-row {
   display: grid;
