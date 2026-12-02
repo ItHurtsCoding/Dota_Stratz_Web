@@ -296,7 +296,8 @@ def evaluate_team_draft(
     strong_meta_heroes: list[str] = []
     weak_meta_heroes: list[str] = []
     terrible_role_count = 0
-    extreme_offrole_count = 0        # <3% (например Dark Seer Pos 5)
+    extreme_offrole_count = 0        # <3% или WR на роли <38% (например Shadow Shaman Pos 1, Dark Seer Pos 1)
+    core_grief_count = 0             # Явный офф-рол именно на Carry (Pos 1) или Mid (Pos 2)
 
     for s in slots:
         hid = s.hero.hero_id
@@ -352,7 +353,9 @@ def evaluate_team_draft(
                 weak_pool_risks.append(f"{s.player_name} на {s.hero.label} (мало опыта: {p_matches} игр из 35+)")
         personal_points.append(pts)
 
-        # --- B. Жёсткая проверка соответствия героя выбранной позиции (без «флекса»: <10% = не на своей роли!) ---
+        # --- B. Асимметричная проверка соответствия позиции:
+        #     Профильная роль = нормальный базовый уровень (78–80, без искусственной накрутки до 100),
+        #     Ужасный офф-рол (<3% или WR <38%, напр. Shadow Shaman Carry) = жёсткий нещадный штраф! ---
         pos_dist = hero_pos_counts.get(hid) or {}
         tot_hero_games = sum(pos_dist.values())
         role_fit_status = "unknown"
@@ -366,16 +369,21 @@ def evaluate_team_draft(
             best_pos_pct = round((best_pos_games / tot_hero_games) * 100.0, 0)
             main_role_short = POS_SHORT_RU.get(best_pos_id, best_pos_id)
             main_role_full = POS_RU_LABEL.get(best_pos_id, best_pos_id)
+            rm_chk = role_meta_lookup.get((hid, pos_id))
+            pos_wr_chk = float(getattr(rm_chk, "win_rate", 50.0)) if rm_chk else None
 
             if role_share_pct < 10.0:
                 role_fit_status = "terrible"
                 terrible_role_count += 1
-                if role_share_pct < 3.0:
+                is_ext = (role_share_pct < 3.0) or (pos_wr_chk is not None and pos_wr_chk < 38.0)
+                if is_ext:
                     extreme_offrole_count += 1
-                    role_fit_points.append(4.0)
+                    if s.slot in (1, 2):
+                        core_grief_count += 1
+                    role_fit_points.append(0.0)
                     severity_word = "Ужасный выбор на позицию"
                 else:
-                    role_fit_points.append(12.0)
+                    role_fit_points.append(14.0)
                     severity_word = "Плохой выбор на позицию"
                 terrible_role_msgs.append(
                     f"{severity_word}: {s.hero.label} на {pos_ru} — всего {role_share_pct:.1f}% игр "
@@ -383,9 +391,8 @@ def evaluate_team_draft(
                 )
             else:
                 role_fit_status = "good"
-                rm_entry = role_meta_lookup.get((hid, pos_id))
-                r_wr = float(getattr(rm_entry, "win_rate", 50.0)) if rm_entry else 50.0
-                role_fit_points.append(max(72.0, min(100.0, 86.0 + (r_wr - 50.0) * 1.8)))
+                # Хорошая профильная роль — это норма (78..80), а не бесплатный +20 бонус!
+                role_fit_points.append(80.0 if role_share_pct >= 20.0 else 76.0)
         elif hid in FALLBACK_MAIN_POS:
             allowed = FALLBACK_MAIN_POS[hid]
             first_pos = sorted(allowed)[0]
@@ -394,16 +401,18 @@ def evaluate_team_draft(
                 role_fit_status = "terrible"
                 terrible_role_count += 1
                 extreme_offrole_count += 1
-                role_fit_points.append(6.0)
+                if s.slot in (1, 2):
+                    core_grief_count += 1
+                role_fit_points.append(0.0)
                 terrible_role_msgs.append(
                     f"Ужасный выбор на позицию: {s.hero.label} не подходит на {pos_ru} "
                     f"(основная роль героя: {POS_RU_LABEL.get(first_pos, main_role_short)})."
                 )
             else:
                 role_fit_status = "good"
-                role_fit_points.append(88.0)
+                role_fit_points.append(80.0)
         else:
-            role_fit_points.append(70.0)
+            role_fit_points.append(74.0)
 
         # --- C. Сила героя в текущей мете (второстепенный вес!) ---
         rm = role_meta_lookup.get((hid, pos_id))
@@ -995,21 +1004,19 @@ def evaluate_team_draft(
         en_comp_sc = max(18.0, min(98.0, en_comp_sc))
 
         enemy_role_fit_score = max(
-            8,
-            int(round(sum(en_role_pts) / max(1, len(en_role_pts)) - en_terrible_roles * 12 - en_grief_roles * 6)),
+            5,
+            int(round(sum(en_role_pts) / max(1, len(en_role_pts)) - en_terrible_roles * 20 - en_grief_roles * 14)),
         )
         enemy_synergy_score = int(round(en_pair_sc * 0.48 + en_comp_sc * 0.52))
         enemy_meta_score = int(round(sum(en_meta_pts) / max(1, len(en_meta_pts))))
-        enemy_draft_score = int(round(enemy_role_fit_score * 0.385 + enemy_synergy_score * 0.385 + enemy_meta_score * 0.23))
-        if en_grief_roles >= 2:
-            enemy_draft_score = min(enemy_draft_score, 28)
-        elif en_terrible_roles >= 2:
-            enemy_draft_score = min(enemy_draft_score, 34)
+        enemy_draft_score = int(round(enemy_meta_score * 0.41 + enemy_synergy_score * 0.41 + enemy_role_fit_score * 0.18))
+        if en_grief_roles >= 2 or en_terrible_roles >= 2:
+            enemy_draft_score = min(enemy_draft_score, 22)
         elif en_grief_roles == 1:
-            enemy_draft_score = min(enemy_draft_score, 46)
+            enemy_draft_score = min(enemy_draft_score, 34)
         elif en_terrible_roles == 1:
-            enemy_draft_score = min(enemy_draft_score, 52)
-        enemy_draft_score = max(8, min(98, enemy_draft_score))
+            enemy_draft_score = min(enemy_draft_score, 45)
+        enemy_draft_score = max(5, min(98, enemy_draft_score))
         enemy_draft_label = "Сильный драфт" if enemy_draft_score >= 68 else ("Нормальный" if enemy_draft_score >= 50 else "Слабый драфт")
         enemy_draft_level = "bad" if enemy_draft_score >= 68 else ("normal" if enemy_draft_score >= 50 else "good")
 
@@ -1312,37 +1319,45 @@ def evaluate_team_draft(
             bad_against_enemy=bad_against_enemy,
         )
 
-    # 7. Итоговый взвешенный балл:
-    # 35% личный опыт + 25% соответствие позициям + 25% синергия/баланс (= 85% наши герои!) + 15% мета
-    # Если ХОТЯ БЫ ОДИН герой не на своей позиции (<10% игр на роли), накладывается сильный прямой штраф!
+    # 7. Итоговый взвешенный балл (асимметричная модель ролей + повышенный вес меты!):
+    #    32% личный опыт + 28% сила в текущей мете + 28% синергия/баланс + 12% соответствие позициям.
+    #    Профильные роли (80/100) не накручивают лишние очки, а ужасный офф-рол нещадно режет оценку!
     if terrible_role_count >= 1:
-        role_fit_score = max(10, role_fit_score - (14 * terrible_role_count + 6 * extreme_offrole_count))
+        role_fit_score = max(
+            5,
+            role_fit_score - (24 * terrible_role_count + 16 * extreme_offrole_count + 6 * core_grief_count),
+        )
 
-    base_score = players_score * 0.35 + role_fit_score * 0.25 + synergy_score * 0.25 + meta_score * 0.15 + enemy_score_adj
-    offrole_penalty = terrible_role_count * 10.0 + extreme_offrole_count * 5.0
+    base_score = (
+        players_score * 0.32
+        + meta_score * 0.28
+        + synergy_score * 0.28
+        + role_fit_score * 0.12
+        + enemy_score_adj
+    )
+    offrole_penalty = terrible_role_count * 18.0 + extreme_offrole_count * 12.0 + core_grief_count * 6.0
     total_score = int(round(base_score - offrole_penalty))
 
-    # Жёсткие потолки за пик не на свою позицию или дубликаты
+    # Нещадные потолки за пик не на свою позицию или дубликаты
     if terrible_role_count >= 2:
-        total_score = min(total_score, 36)
+        total_score = min(total_score, 22)
     elif terrible_role_count == 1:
-        # Даже при отличных 4 слотах один герой не на своей роли тянет драфт вниз (до ~55 максимум, а при <3% ещё ниже)
-        cap = 50 if extreme_offrole_count >= 1 else 57
+        cap = (30 if core_grief_count >= 1 else 36) if extreme_offrole_count >= 1 else 45
         total_score = min(total_score, cap)
     if len(picked_set) < len(picked_ids):
-        total_score = min(total_score, 32)
+        total_score = min(total_score, 28)
     total_score = max(5, min(100, total_score))
 
-    # 7.5. Оценка «чистого» драфта БЕЗ учёта личного опыта игроков (перенормированные веса: 38.5% роли + 38.5% синергия + 23% мета)
-    pure_base = (role_fit_score * 0.25 + synergy_score * 0.25 + meta_score * 0.15) / 0.65 + enemy_score_adj
+    # 7.5. Оценка «чистого» драфта БЕЗ учёта личного опыта игроков (перенормированные веса: 41% мета + 41% синергия + 18% роли)
+    pure_base = (meta_score * 0.28 + synergy_score * 0.28 + role_fit_score * 0.12) / 0.68 + enemy_score_adj
     pure_score = int(round(pure_base - offrole_penalty))
     if terrible_role_count >= 2:
-        pure_score = min(pure_score, 36)
+        pure_score = min(pure_score, 22)
     elif terrible_role_count == 1:
-        pure_cap = 50 if extreme_offrole_count >= 1 else 57
+        pure_cap = (30 if core_grief_count >= 1 else 36) if extreme_offrole_count >= 1 else 45
         pure_score = min(pure_score, pure_cap)
     if len(picked_set) < len(picked_ids):
-        pure_score = min(pure_score, 32)
+        pure_score = min(pure_score, 28)
     pure_score = max(5, min(100, pure_score))
 
     if pure_score >= 68 and terrible_role_count == 0:

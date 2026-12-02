@@ -84,7 +84,8 @@ class _TrainedDraftModel:
 
 
 # Лёгкий in-memory кэш обученной модели, чтобы пересчёт в UI занимал < 1 мс
-_MODEL_CACHE: dict[tuple[str, int, str], _TrainedDraftModel] = {}
+_MODEL_CACHE: dict[tuple[str, int, str, str], _TrainedDraftModel] = {}
+_ROLE_FIT_BASELINE = 80.0  # Норма для 5 профильных героев (0 бонуса; штраф только при офф-роле!)
 
 
 def _sigmoid(x: float) -> float:
@@ -99,9 +100,9 @@ def _extract_features_from_match(
     meta_by_hid: dict[int, float],
 ) -> np.ndarray:
     """Извлекает 10-мерный вектор признаков для реального исторического матча команды."""
-    # Личный опыт/позиции в исторических матчах берём нейтрально-реалистично, чтобы не подглядывать в будущее (no data leakage!)
+    # Личный опыт/позиции в исторических матчах берём нейтрально-реалистично (норма ролей = 80)
     personal = 62.0
-    role_fit = 86.0
+    role_fit = _ROLE_FIT_BASELINE
 
     # Синергия и матчап: прокси через STRATZ draft_wr_pct (если есть), иначе 0
     draft_delta = ((draft_wr_pct - 50.0) * 0.45) if draft_wr_pct is not None else 0.0
@@ -159,12 +160,16 @@ def _generate_immortal_prior_dataset(n_samples: int = 360, seed: int = 42) -> tu
     """
     rng = np.random.default_rng(seed)
     personal = rng.normal(62.0, 18.0, size=n_samples).clip(10.0, 100.0)
-    # 85% нормальных ролей + 15% примеров с off-role провалом
+    # 84% нормальных ролей (база 80 без искусственной накрутки вверх) + 16% офф-рол провалов (5..48)
     offrole_mask = rng.random(n_samples) < 0.16
-    role_fit = np.where(offrole_mask, rng.uniform(22.0, 56.0, size=n_samples), rng.normal(86.0, 7.0, size=n_samples)).clip(10.0, 100.0)
+    role_fit = np.where(
+        offrole_mask,
+        rng.uniform(5.0, 48.0, size=n_samples),
+        rng.uniform(76.0, _ROLE_FIT_BASELINE, size=n_samples),
+    )
     ally_syn = np.abs(rng.normal(0.9, 1.1, size=n_samples)).clip(0.0, 5.0)
     enemy_vs = rng.normal(0.0, 1.8, size=n_samples).clip(-6.0, 6.0)
-    meta_diff = rng.normal(0.0, 3.2, size=n_samples).clip(-10.0, 10.0)
+    meta_diff = rng.normal(0.0, 3.2, size=n_samples).clip(-12.0, 12.0)
     laning_diff = rng.normal(0.0, 7.5, size=n_samples).clip(-24.0, 24.0)
     mid_diff = rng.normal(0.0, 6.5, size=n_samples).clip(-22.0, 22.0)
     late_diff = rng.normal(0.0, 8.0, size=n_samples).clip(-26.0, 26.0)
@@ -175,14 +180,15 @@ def _generate_immortal_prior_dataset(n_samples: int = 360, seed: int = 42) -> tu
         [personal, role_fit, ally_syn, enemy_vs, meta_diff, laning_diff, mid_diff, late_diff, comp_ctrl, obj_rosh]
     )
 
-    # Доменно-калиброванные истинные log-odds Dota 2 (плюс игровой шум стохастики паба)
+    # Асимметричная модель: профильные роли = 0 бонуса, офф-рол даёт жёсткий минус; повышенный вес меты!
+    role_penalty_term = np.minimum(0.0, role_fit - _ROLE_FIT_BASELINE)
     logits = (
         0.022 * (personal - 62.0)
-        + 0.036 * (role_fit - 84.0)
-        + 0.16 * (ally_syn - 0.9)
+        + 0.042 * role_penalty_term
+        + 0.17 * (ally_syn - 0.9)
         + 0.28 * enemy_vs
-        + 0.10 * meta_diff
-        + 0.048 * laning_diff
+        + 0.16 * meta_diff
+        + 0.046 * laning_diff
         + 0.038 * mid_diff
         + 0.042 * late_diff
         + 0.016 * (comp_ctrl - 72.0)
@@ -202,7 +208,7 @@ def get_or_train_draft_model(db: DatabaseManager, game_mode: str = "ALL_PICK_RAN
         real_matches = db.get_team_matches(party_only=True, limit=1000)
     if len(real_matches) < 10:
         real_matches = db.get_team_matches(limit=1000)
-    cache_key = (str(db.db_path), len(real_matches), game_mode)
+    cache_key = (str(db.db_path), len(real_matches), eff_mode, "v2_asym")
     if cache_key in _MODEL_CACHE:
         return _MODEL_CACHE[cache_key]
 
@@ -295,7 +301,8 @@ def predict_draft_win_probability(
 
     # Извлекаем 10 признаков из текущего драфта + evaluation
     personal = float(evaluation.players_score)
-    role_fit = float(evaluation.role_fit_score)
+    # Профильные роли ограничиваем нормой 80 (не дают искусственный +бонус, только жёсткий штраф при офф-роле!)
+    role_fit = min(_ROLE_FIT_BASELINE, float(evaluation.role_fit_score))
 
     # Положительная синергия из evaluation.synergy_score (обратное масштабирование в %)
     ally_syn = max(0.0, (evaluation.synergy_score - 55.0) / 14.0)
@@ -364,7 +371,7 @@ def predict_draft_win_probability(
         dtype=np.float64,
     )
 
-    # Считаем точные Linear SHAP values в стандартизованном пространстве признаков
+    # Считаем точные Linear SHAP values с честной базой для role_fit = 80 (норма без бонуса за отсутствие грифа!)
     scaler: StandardScaler = model.pipeline.named_steps["scaler"]
     clf: LogisticRegression = model.pipeline.named_steps["clf"]
 
@@ -372,13 +379,19 @@ def predict_draft_win_probability(
     weights = clf.coef_[0]
     intercept = float(clf.intercept_[0])
 
-    shap_logits = weights * z_vec
-    total_logit = intercept + float(np.sum(shap_logits))
+    # Базовая точка отсчёта (ref): для всех признаков — среднее выборки, а для role_fit — чистая норма 80.0
+    ref_x = scaler.mean_.copy()
+    ref_x[1] = _ROLE_FIT_BASELINE
+    ref_z = scaler.transform(ref_x.reshape(1, -1))[0]
+
+    shap_logits = weights * (z_vec - ref_z)
+    base_logit = intercept + float(np.sum(weights * ref_z))
+    total_logit = intercept + float(np.sum(weights * z_vec))
     win_prob = _sigmoid(total_logit)
-    base_prob = _sigmoid(intercept)
+    base_prob = _sigmoid(base_logit)
 
     # Точное аддитивное распределение разницы вероятностей (P(Win) - P_base) пропорционально SHAP log-odds
-    logit_delta = total_logit - intercept
+    logit_delta = total_logit - base_logit
     prob_delta_pct = (win_prob - base_prob) * 100.0
     if abs(logit_delta) > 1e-6:
         shap_pcts = (shap_logits / logit_delta) * prob_delta_pct
@@ -387,7 +400,7 @@ def predict_draft_win_probability(
 
     raw_labels = [
         f"{int(round(personal))}/100",
-        f"{int(round(role_fit))}/100",
+        "Норма (все на ролях)" if role_fit >= 76.0 else f"Офф-рол ({int(round(role_fit))}/100)",
         f"+{ally_syn:.1f}%",
         f"{enemy_vs:+.1f}%" if clean_enemies else "нет врагов",
         f"{meta_diff:+.1f}% WR",
@@ -400,8 +413,10 @@ def predict_draft_win_probability(
 
     contribs: list[ShapContribution] = []
     for i, (fkey, flabel) in enumerate(FEATURE_SPEC):
-        # Если враги не выбраны и enemy_matchup == 0 — не засоряем SHAP-список нулевым баром
+        # Не засоряем SHAP-список нулевым баром, когда врагов нет или все роли в норме (0% бонуса)
         if fkey == "enemy_matchup" and not clean_enemies and abs(float(shap_pcts[i])) < 0.25:
+            continue
+        if fkey == "role_fit" and role_fit >= 76.0 and abs(float(shap_pcts[i])) < 0.4:
             continue
         contribs.append(
             ShapContribution(

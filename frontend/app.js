@@ -2638,10 +2638,10 @@ async function renderDraft(view) {
           </div>
           <div class="muted-label">${esc(ev.summary)}</div>
           ${[
-            ["Личный опыт игроков (35%)", ev.players_score, "#56e37a"],
-            ["Соответствие позициям (25%)", ev.role_fit_score, "#fb7185"],
-            ["Синергия и баланс 5 героев (25%)", ev.synergy_score, "#58c4dc"],
-            ["Сила в текущей мете (15%)", ev.meta_score, "#c084fc"],
+            ["Личный опыт игроков (32%)", ev.players_score, "#56e37a"],
+            ["Сила в текущей мете (28%)", ev.meta_score, "#c084fc"],
+            ["Синергия и баланс 5 героев (28%)", ev.synergy_score, "#58c4dc"],
+            ["Соответствие позициям (12% · штраф за офф-рол)", ev.role_fit_score, "#fb7185"],
           ].map(([lbl, val, col]) => `
             <div>
               <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:3px;"><span>${lbl}</span><span class="fw-700" style="color:${col}">${val}/100</span></div>
