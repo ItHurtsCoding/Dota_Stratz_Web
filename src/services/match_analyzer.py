@@ -607,10 +607,13 @@ def analyze_match_detailed(
             )
         )
 
-    # Персональные ошибки наших игроков стака (строго с учётом позиции игрока в этом матче!)
+    # Персональные ошибки всех игроков нашей команды (приоритет стаку + союзникам, без дублирования)
+    seen_core_farm_sids: set[int] = set()
     for p in our_stack:
         opp = enemy_by_pos.get(p.position)
         for cat, sev, txt in _evaluate_player_match_flags(p, match, opp, team_kills, float(dur_min)):
+            if cat == "Фарм / Нетворс":
+                seen_core_farm_sids.add(p.steam_account_id)
             mistakes.append(
                 MatchMistake(
                     severity=sev,
@@ -659,10 +662,169 @@ def analyze_match_detailed(
                         )
                     )
 
-    # Сортируем: сначала high, потом medium, потом info; ограничиваем до самых важных 7
-    sev_order = {"high": 0, "medium": 1, "info": 2}
-    mistakes.sort(key=lambda x: (sev_order.get(x.severity, 3), x.minute if x.minute is not None else 999))
-    mistakes = mistakes[:7]
+    # --- 4. Сравнительный разбор ОБЕИХ команд (все 10 игроков: 5v5 экономика/урон, дуэли позиций, лидеры и угрозы врага) ---
+    if allies and enemies:
+        our_nw_tot = sum(p.networth for p in allies)
+        en_nw_tot = sum(p.networth for p in enemies)
+        nw_diff_5v5 = our_nw_tot - en_nw_tot
+        our_avg_gpm = int(round(sum(p.gpm for p in allies) / max(1, len(allies))))
+        en_avg_gpm = int(round(sum(p.gpm for p in enemies) / max(1, len(enemies))))
+        if abs(nw_diff_5v5) >= 6500:
+            if nw_diff_5v5 < 0:
+                mistakes.append(
+                    MatchMistake(
+                        severity="high" if nw_diff_5v5 <= -14000 else "medium",
+                        category="Экономика 5v5",
+                        text=(
+                            f"Враги обошли по общему золоту на +{-nw_diff_5v5 / 1000.0:.1f}k NW "
+                            f"(ср. GPM {en_avg_gpm} у врагов vs {our_avg_gpm} у наших)."
+                        ),
+                    )
+                )
+            else:
+                mistakes.append(
+                    MatchMistake(
+                        severity="good",
+                        category="Экономика 5v5",
+                        text=(
+                            f"Наша команда перефармила врагов на +{nw_diff_5v5 / 1000.0:.1f}k NW "
+                            f"(ср. GPM {our_avg_gpm} vs {en_avg_gpm})."
+                        ),
+                    )
+                )
+
+        our_hdmg_tot = sum(p.hero_damage for p in allies)
+        en_hdmg_tot = sum(p.hero_damage for p in enemies)
+        if our_hdmg_tot > 0 and en_hdmg_tot > 0:
+            dmg_diff_pct = (our_hdmg_tot - en_hdmg_tot) / max(1, en_hdmg_tot) * 100.0
+            if dmg_diff_pct <= -18.0:
+                mistakes.append(
+                    MatchMistake(
+                        severity="medium",
+                        category="Урон 5v5",
+                        text=(
+                            f"Враги нанесли на +{abs(dmg_diff_pct):.0f}% больше урона по героям "
+                            f"({en_hdmg_tot / 1000.0:.1f}k vs {our_hdmg_tot / 1000.0:.1f}k)."
+                        ),
+                    )
+                )
+            elif dmg_diff_pct >= 18.0:
+                mistakes.append(
+                    MatchMistake(
+                        severity="good",
+                        category="Урон 5v5",
+                        text=(
+                            f"Наша команда нанесла на +{dmg_diff_pct:.0f}% больше урона по героям "
+                            f"({our_hdmg_tot / 1000.0:.1f}k vs {en_hdmg_tot / 1000.0:.1f}k)."
+                        ),
+                    )
+                )
+
+        # Позиционные дуэли коров (Pos 1 / Pos 2 / Pos 3): кто кого перефармил и перебил
+        for p in allies:
+            if p.position not in ("POSITION_1", "POSITION_2", "POSITION_3"):
+                continue
+            opp = enemy_by_pos.get(p.position)
+            if opp is None:
+                continue
+            role_lbl = ROLE_LABELS_EN.get(p.position, "Core")
+            nw_gap = p.networth - opp.networth
+            gpm_gap = p.gpm - opp.gpm
+            dmg_gap = p.hero_damage - opp.hero_damage
+            who = p.alias_name if p.is_our_stack else f"союзник ({p.hero_name})"
+            who_full = f"{p.alias_name} ({p.hero_name})" if p.is_our_stack else f"союзный {p.hero_name}"
+            if (nw_gap <= -3500 or gpm_gap <= -95) and p.steam_account_id not in seen_core_farm_sids:
+                mistakes.append(
+                    MatchMistake(
+                        severity="high" if nw_gap <= -7000 else "medium",
+                        category=f"Дуэль {role_lbl}",
+                        player_name=who,
+                        text=(
+                            f"Вражеский {opp.hero_name} ({opp.gpm} GPM, {opp.networth / 1000.0:.1f}k NW) "
+                            f"перефармил {who_full} ({p.gpm} GPM, {p.networth / 1000.0:.1f}k NW) на +{-nw_gap / 1000.0:.1f}k NW."
+                        ),
+                    )
+                )
+            elif nw_gap >= 3800 or (gpm_gap >= 95 and dmg_gap >= 6000):
+                mistakes.append(
+                    MatchMistake(
+                        severity="good",
+                        category=f"Дуэль {role_lbl}",
+                        player_name=who,
+                        text=(
+                            f"{who_full} ({p.gpm} GPM, {p.hero_damage / 1000.0:.1f}k урона) "
+                            f"переиграл вражеского {opp.hero_name} ({opp.gpm} GPM, {opp.hero_damage / 1000.0:.1f}k урона)."
+                        ),
+                    )
+                )
+
+        # Сравнение саппортов (Pos 4 + Pos 5 обеих команд)
+        our_sups = [p for p in allies if p.position in ("POSITION_4", "POSITION_5")]
+        en_sups = [p for p in enemies if p.position in ("POSITION_4", "POSITION_5")]
+        if our_sups and en_sups:
+            o_sa = sum(p.assists for p in our_sups)
+            o_sd = sum(p.deaths for p in our_sups)
+            e_sa = sum(p.assists for p in en_sups)
+            e_sd = sum(p.deaths for p in en_sups)
+            if e_sa >= o_sa + 10 or (o_sd >= e_sd + 6 and o_sa <= e_sa):
+                mistakes.append(
+                    MatchMistake(
+                        severity="medium",
+                        category="Саппорты 4+5",
+                        text=(
+                            f"Саппорты врага сыграли эффективнее: {e_sa} асс. / {e_sd} см. "
+                            f"против {o_sa} асс. / {o_sd} см. у наших."
+                        ),
+                    )
+                )
+            elif o_sa >= e_sa + 10 and o_sd <= e_sd + 3:
+                mistakes.append(
+                    MatchMistake(
+                        severity="good",
+                        category="Саппорты 4+5",
+                        text=(
+                            f"Наши саппорты переиграли вражеских: {o_sa} асс. / {o_sd} см. "
+                            f"против {e_sa} асс. / {e_sd} см."
+                        ),
+                    )
+                )
+
+        # Главная угроза у врагов (кто затащил/доставил больше всего проблем)
+        top_en = max(enemies, key=lambda e: (e.imp, e.networth, e.hero_damage))
+        if top_en.imp >= 10 or top_en.kills >= 12 or top_en.gpm >= 680:
+            en_role = ROLE_LABELS_EN.get(top_en.position, "")
+            en_role_tag = f" ({en_role})" if en_role else ""
+            mistakes.append(
+                MatchMistake(
+                    severity="high" if top_en.imp >= 16 else "medium",
+                    category="Угроза врага",
+                    text=(
+                        f"Вражеский {top_en.hero_name}{en_role_tag}: {top_en.kills}/{top_en.deaths}/{top_en.assists}, "
+                        f"{top_en.gpm} GPM, {top_en.hero_damage / 1000.0:.1f}k урона (IMP {top_en.imp:+d}) — главный фактор соперника."
+                    ),
+                )
+            )
+
+        # Главный лидер нашей команды в этом матче
+        top_ally = max(allies, key=lambda a: (a.imp, a.hero_damage, a.networth))
+        if top_ally.imp >= 8 or top_ally.kills >= 12:
+            a_who = f"{top_ally.alias_name} ({top_ally.hero_name})" if top_ally.is_our_stack else f"союзный {top_ally.hero_name}"
+            mistakes.append(
+                MatchMistake(
+                    severity="good",
+                    category="Лидер команды",
+                    player_name=top_ally.alias_name,
+                    text=(
+                        f"{a_who}: {top_ally.kills}/{top_ally.deaths}/{top_ally.assists}, "
+                        f"{top_ally.gpm} GPM, {top_ally.hero_damage / 1000.0:.1f}k урона (IMP {top_ally.imp:+d})."
+                    ),
+                )
+            )
+
+    # Сортируем: сначала high (красные), потом medium (жёлтые), потом good (зелёные плюсы), потом info; до 12 пунктов
+    sev_order = {"high": 0, "medium": 1, "good": 2, "info": 3}
+    mistakes.sort(key=lambda x: (sev_order.get(x.severity, 4), x.minute if x.minute is not None else 999))
+    mistakes = mistakes[:12]
 
     if not mistakes:
         mistakes.append(

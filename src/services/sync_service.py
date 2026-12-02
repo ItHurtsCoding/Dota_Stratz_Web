@@ -1096,6 +1096,95 @@ class SyncService:
                 )
             )
 
+        # --- Контрпики и лучшие союзники (из того же 1 запроса matchUp) ---
+        mu_list = hs.get("matchUp") or []
+        mu_obj = mu_list[0] if isinstance(mu_list, list) and mu_list else (mu_list if isinstance(mu_list, dict) else {})
+        raw_vs = [
+            r for r in (mu_obj.get("vs") or [])
+            if int(r.get("heroId2") or 0) > 0 and int(r.get("matchCount") or 0) >= 30
+        ]
+        raw_with = [
+            r for r in (mu_obj.get("with") or [])
+            if int(r.get("heroId2") or 0) > 0 and int(r.get("matchCount") or 0) >= 30
+        ]
+
+        def _fmt_mu(rows_in: list[dict], reverse: bool = True) -> list[dict]:
+            s_rows = sorted(rows_in, key=lambda x: float(x.get("synergy") or 0.0), reverse=reverse)
+            out = []
+            for r in s_rows[:4]:
+                hid2 = int(r["heroId2"])
+                h2 = heroes_map.get(hid2)
+                out.append(
+                    {
+                        "hero_id": hid2,
+                        "hero_name": h2.label if h2 else f"Hero #{hid2}",
+                        "hero_internal_name": h2.name if h2 else "",
+                        "synergy": round(float(r.get("synergy") or 0.0), 1),
+                        "match_count": int(r.get("matchCount") or 0),
+                    }
+                )
+            return out
+
+        good_against = _fmt_mu([r for r in raw_vs if float(r.get("synergy") or 0.0) > 0], reverse=True)
+        bad_against = _fmt_mu([r for r in raw_vs if float(r.get("synergy") or 0.0) < 0], reverse=False)
+        best_with = _fmt_mu([r for r in raw_with if float(r.get("synergy") or 0.0) > 0], reverse=True)
+
+        # --- Реальные примеры хайскилл / Pro игр (7k+ Immortal) на этой позиции ---
+        guide_groups = hs.get("guide") or []
+        raw_guides = (guide_groups[0].get("guides") or []) if (isinstance(guide_groups, list) and guide_groups) else []
+        parsed_examples: list[tuple[int, int, int, dict]] = []
+        for g in raw_guides:
+            mid = int(g.get("matchId") or 0)
+            m = g.get("match") or {}
+            pl = next((p for p in (m.get("players") or []) if int(p.get("heroId") or 0) == hero_id), None)
+            if not mid or not pl:
+                continue
+            sa = pl.get("steamAccount") or {}
+            pro_sa = sa.get("proSteamAccount") or {}
+            is_pro = bool(pro_sa.get("name"))
+            pro_team = ((pro_sa.get("team") or {}).get("tag") or (pro_sa.get("team") or {}).get("name") or "").strip()
+            p_name = str(pro_sa.get("name") or sa.get("name") or "Immortal Player").strip()
+            p_pos = str(pl.get("position") or "")
+            same_pos = 1 if (position_id == "ALL" or p_pos == position_id) else 0
+            raw_iids = [int(pl.get(f"item{i}Id") or 0) for i in range(6)]
+            ex_items = []
+            for iid in raw_iids:
+                if iid <= 0:
+                    continue
+                it_o = items_map.get(iid)
+                if it_o:
+                    ex_items.append({"item_id": iid, "item_name": it_o.label, "item_internal_name": it_o.name})
+            ex = {
+                "match_id": mid,
+                "player_name": p_name,
+                "is_pro": is_pro,
+                "pro_team": pro_team,
+                "actual_rank": int(m.get("actualRank") or sa.get("seasonRank") or 80),
+                "position_id": p_pos,
+                "is_victory": bool(pl.get("isVictory")),
+                "duration_seconds": int(m.get("durationSeconds") or 0),
+                "kills": int(pl.get("kills") or 0),
+                "deaths": int(pl.get("deaths") or 0),
+                "assists": int(pl.get("assists") or 0),
+                "last_hits": int(pl.get("numLastHits") or 0),
+                "gpm": int(pl.get("goldPerMinute") or 0),
+                "xpm": int(pl.get("experiencePerMinute") or 0),
+                "networth": int(pl.get("networth") or 0),
+                "hero_damage": int(pl.get("heroDamage") or 0),
+                "imp": int(pl.get("imp") or 0),
+                "items": ex_items,
+            }
+            parsed_examples.append((same_pos, 1 if is_pro else 0, int(ex["imp"]), ex))
+
+        parsed_examples.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+        pro_examples = [x[3] for x in parsed_examples[:2]]
+
+        if full_rows:
+            try:
+                self.db.upsert_hero_item_builds(full_rows[:40])
+            except Exception:
+                pass
+
         build = HeroProBuild(
             hero_id=hero_id,
             hero_name=hero_name,
@@ -1111,7 +1200,16 @@ class SyncService:
             talents=talents,
             updated_at=utc_now_iso(),
         )
-        self.db.save_hero_pro_build(build)
+        self.db.save_hero_pro_build(
+            build,
+            extra={
+                "pro_examples": pro_examples,
+                "good_against": good_against,
+                "bad_against": bad_against,
+                "best_with": best_with,
+                "guide_v": 2,
+            },
+        )
         return SyncReport(
             ok=True,
             message=f"Билд 7k+ загружен: {hero_name} ({position_id}, {total_mc:,} матчей).".replace(",", " "),

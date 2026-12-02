@@ -16,6 +16,7 @@ const state = {
   heroesById: new Map(),
   activeTab: "overview",
   gameMode: "ALL_PICK_RANKED",
+  overviewFormMode: "ranked", // "ranked" | "other" | "all"
   // Meta filters
   metaBracket: "ALL",
   metaPosition: "ALL",
@@ -295,7 +296,9 @@ async function renderOverview(view) {
   const st = data.stack_stats || {};
   const lm = data.last_5stack;
   const ar = data.avg_rank;
-  const form = data.team_form;
+  const formAll = data.team_form || {};
+  const activeForm = formAll[state.overviewFormMode] || formAll.ranked || formAll;
+  const sc = data.slice_cache || {};
 
   const ovGetters = {
     rating: (e) => e.rating,
@@ -313,7 +316,7 @@ async function renderOverview(view) {
         </div>
         <div style="display:flex;flex-direction:column;gap:7px;">
           ${items.length ? items.map((h) => `
-            <div class="chip" style="padding:7px 9px;cursor:pointer;" data-open-hero="${h.hero_id}">
+            <div class="chip" style="padding:7px 9px;cursor:pointer;" data-open-hero="${h.hero_id}" data-open-pos="${r.posId}">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
                 <div class="hero-cell" style="font-size:12px;">
                   <img class="hero-icon" src="${esc(h.icon)}" alt="" />
@@ -338,7 +341,7 @@ async function renderOverview(view) {
     <div class="page-header">
       <div>
         <div class="section-title">Обзор команды и 7k+ меты</div>
-        <div class="muted-label">Актуальный срез Immortal-меты по 5 позициям и ключевые показатели команды</div>
+        <div class="muted-label">Актуальный срез Immortal-меты по 5 позициям · ${sc.is_refreshing ? `<span class="text-cyan fw-700">обновляем свежий срез...</span>` : `кэш ${esc(sc.updated_label || "—")} (авто-TTL ${sc.ttl_hours || 6}ч)`}</div>
       </div>
       <div class="toolbar-row">
         <button id="ov-sync-meta" class="btn btn-cyan">Обновить 7k+ мету</button>
@@ -368,9 +371,20 @@ async function renderOverview(view) {
         <div class="kpi-sub">${ar.mmr ? `~${fmtNum(ar.mmr)} MMR${ar.spread ? ` · ${esc(ar.spread)}` : ""}` : "Обновите команду"}</div>
       </div>
       <div class="card">
-        <div class="kpi-title">Форма команды (10 игр)</div>
-        <div class="kpi-value" style="color:${wrColor(form.recent_wr).txt}">${form.recent_wr.toFixed(0)}% WR</div>
-        <div class="kpi-sub">${form.streak.map((x) => `<span style="color:${x === "W" ? "#56e37a" : "#ff7b7b"};font-weight:800;margin-right:3px;">${x}</span>`).join("")}</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-bottom:4px;">
+          <div class="kpi-title" style="margin:0;">Форма команды (10 игр)</div>
+          <div class="pill-group" style="padding:1px;">
+            <button type="button" class="pill-btn ${state.overviewFormMode === "ranked" ? "active" : ""}" data-form-mode="ranked" style="padding:2px 6px;font-size:10px;" title="Ranked All Pick (командные матчи)">Ranked</button>
+            <button type="button" class="pill-btn ${state.overviewFormMode === "other" ? "active" : ""}" data-form-mode="other" style="padding:2px 6px;font-size:10px;" title="Остальные режимы (Unranked / Turbo / SD)">Другие</button>
+            <button type="button" class="pill-btn ${state.overviewFormMode === "all" ? "active" : ""}" data-form-mode="all" style="padding:2px 6px;font-size:10px;" title="Все командные матчи">Все</button>
+          </div>
+        </div>
+        <div class="kpi-value" style="color:${activeForm.recent_matches ? wrColor(activeForm.recent_wr).txt : "var(--text-muted)"}">${activeForm.recent_matches ? `${activeForm.recent_wr.toFixed(0)}% WR` : "—"}</div>
+        <div class="kpi-sub">
+          ${activeForm.recent_matches
+            ? `<span style="margin-right:6px;">${activeForm.recent_wins}В–${activeForm.recent_losses ?? (activeForm.recent_matches - activeForm.recent_wins)}П</span>` + activeForm.streak.map((x) => `<span style="color:${x === "W" ? "#56e37a" : "#ff7b7b"};font-weight:800;margin-right:3px;">${x}</span>`).join("")
+            : "Нет командных матчей в этом режиме"}
+        </div>
       </div>
     </div>
 
@@ -430,12 +444,22 @@ async function renderOverview(view) {
       await renderOverview(view);
     } catch (err) { toast(err.message, "err"); }
   });
+  view.querySelectorAll("[data-form-mode]").forEach((b) => {
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.overviewFormMode = b.dataset.formMode;
+      renderOverview(view);
+    });
+  });
   view.querySelectorAll("[data-open-hero]").forEach((el) => {
-    el.addEventListener("click", () => openHeroBuildsModal(Number(el.dataset.openHero)));
+    el.addEventListener("click", () => openHeroBuildsModal(Number(el.dataset.openHero), el.dataset.openPos || "AUTO"));
   });
   view.querySelectorAll("[data-goto-team]").forEach((el) => {
     el.addEventListener("click", () => { state.teamSelectedSid = Number(el.dataset.gotoTeam); switchTab("team"); });
   });
+  if (sc.is_refreshing) {
+    setTimeout(() => { if (state.activeTab === "overview") renderOverview(view); }, 4500);
+  }
 }
 
 // ------------------------------------------------------------------
@@ -515,11 +539,12 @@ async function renderMeta(view) {
   }
 
   const metaSortVal = `${state.sort.meta.key}:${state.sort.meta.dir}`;
+  const msc = data.slice_cache || {};
   view.innerHTML = `
     <div class="page-header">
       <div>
         <div class="section-title">Мета и билды (${filtered.length} героев)</div>
-        <div class="muted-label">Кликните по заголовку колонки для сортировки · клик по герою — сборки предметов и про-билд 7k+</div>
+        <div class="muted-label">Клик по герою → 7k+ гайд, предметы, скиллы, таланты и про-пример · ${msc.is_refreshing ? `<span class="text-cyan fw-700">обновляем свежий срез...</span>` : `кэш ${esc(msc.updated_label || "—")} (авто-TTL ${msc.ttl_hours || 6}ч)`}</div>
       </div>
       <div class="toolbar-row">
         <div class="pill-group">
@@ -574,57 +599,172 @@ async function renderMeta(view) {
     } catch (err) { toast(err.message, "err"); }
   });
   view.querySelectorAll("[data-open-hero]").forEach((el) => {
-    el.addEventListener("click", () => openHeroBuildsModal(Number(el.dataset.openHero)));
+    const pos = state.metaPosition && state.metaPosition !== "ALL" ? state.metaPosition : "AUTO";
+    el.addEventListener("click", () => openHeroBuildsModal(Number(el.dataset.openHero), pos));
   });
+  if (msc.is_refreshing) {
+    setTimeout(() => { if (state.activeTab === "meta") renderMeta(view); }, 4500);
+  }
 }
 
-async function openHeroBuildsModal(heroId) {
+async function openHeroBuildsModal(heroId, posId = "AUTO") {
   const h = state.heroesById.get(heroId);
-  openModal(`Сборки предметов — ${h?.label || "Герой #" + heroId}`, `<div class="loading-state">Загрузка билда...</div>`);
+  const posLabels = { POSITION_1: "Carry", POSITION_2: "Mid", POSITION_3: "Offlane", POSITION_4: "Soft Support", POSITION_5: "Hard Support" };
+  openModal(
+    `7k+ Гайд и сборки — ${h?.label || "Герой #" + heroId}`,
+    `<div class="loading-state">Загрузка актуального 7k+ гайда и примера про-игрока...</div>`
+  );
   try {
-    const data = await api(`/api/meta/hero/${heroId}/builds?bracket=${encodeURIComponent(state.metaBracket)}&position=${encodeURIComponent(state.metaPosition)}`);
-    const renderStage = (title, items) => items.length ? `
+    const data = await api(
+      `/api/meta/hero/${heroId}/builds?bracket=${encodeURIComponent(state.metaBracket)}&position=${encodeURIComponent(posId)}&game_mode=${encodeURIComponent(state.gameMode)}`
+    );
+    const activePos = data.position_id || "POSITION_1";
+    const shares = data.position_shares || [];
+    const activeShare = shares.find((x) => x.position_id === activePos);
+    const ci = data.cache_info || {};
+    const pb = data.pro_build;
+
+    // 1. Позиционные вкладки (POS 1–5 с долей пиков и WR)
+    const posTabsHtml = shares.length ? `
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        ${shares.map((s) => `
+          <button type="button" class="pill-btn ${s.position_id === activePos ? "active" : ""}" data-hero-pos-tab="${s.position_id}" style="padding:5px 9px;font-size:11.5px;border:1px solid var(--border);${s.share_pct < 5 && s.position_id !== activePos ? "opacity:0.55;" : ""}">
+            POS ${s.slot} ${esc(s.role_name)}
+            <span style="opacity:0.8;margin-left:3px;">${s.share_pct.toFixed(0)}%</span>
+            ${s.win_rate != null ? `<span style="color:${wrColor(s.win_rate).txt};font-weight:800;margin-left:4px;">${s.win_rate.toFixed(1)}%</span>` : ""}
+          </button>
+        `).join("")}
+      </div>` : "";
+
+    // 2. Шапка героя и статистики на выбранной позиции
+    const headHtml = `
+      <div class="chip" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+        <div class="hero-cell">
+          ${h?.icon ? `<img class="hero-icon-lg" src="${esc(h.icon)}" alt="" />` : ""}
+          <div>
+            <div class="fw-800" style="font-size:15px;">${esc(h?.label || "Герой")} · <span class="text-cyan">${esc(posLabels[activePos] || activePos)}</span></div>
+            <div class="muted-label" style="font-size:11.5px;">
+              ${pb ? `7k+ WR: <b style="color:${wrColor(pb.win_rate).txt}">${pb.win_rate.toFixed(1)}%</b> · ${fmtNum(pb.match_count)} матчей` : (activeShare?.win_rate != null ? `WR: <b>${activeShare.win_rate.toFixed(1)}%</b> · ${fmtNum(activeShare.match_count)} игр` : "Данные 7k+")}
+              ${activeShare ? ` · Доля роли: <b>${activeShare.share_pct.toFixed(0)}%</b>` : ""}
+              ${activeShare?.tier ? ` · <span class="badge tier-${esc(activeShare.tier)}" style="padding:0 5px;">${esc(activeShare.tier)}</span>` : ""}
+            </div>
+          </div>
+        </div>
+        <span class="muted-label" style="font-size:11px;">
+          ${ci.auto_fetched ? "Загружено с STRATZ (1 запрос)" : "Локальный кэш"} · ${esc(ci.age_label || "")} (TTL ${ci.ttl_hours || 24}ч)
+        </span>
+      </div>`;
+
+    // 3. Реальные примеры 7k+ / Pro игроков
+    const examples = data.pro_examples || [];
+    const examplesHtml = examples.length ? `
+      <div class="chip" style="display:flex;flex-direction:column;gap:8px;border-left:3px solid #f0b429;">
+        <div class="fw-700 text-gold" style="font-size:12.5px;">Пример хайскилл-игрока (7k+ Immortal / Pro)</div>
+        ${examples.map((ex) => `
+          <div style="display:flex;flex-direction:column;gap:6px;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:9px 11px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                ${ex.is_pro ? `<span class="badge" style="background:#3b2a08;color:#facc15;border:1px solid #a16207;">PRO${ex.pro_team ? ` · ${esc(ex.pro_team)}` : ""}</span>` : `<span class="badge" style="background:#182738;color:#7dd3fc;">${esc(ex.rank || "Immortal")}</span>`}
+                <span class="fw-800" style="font-size:13px;">${esc(ex.player_name)}</span>
+                <span class="muted-label" style="font-size:11px;">${esc(posLabels[ex.position_id] || ex.position_id)} · ${fmtDur(ex.duration_seconds)}</span>
+                <span class="badge" style="background:${ex.is_victory ? "#133624" : "#3b171b"};color:${ex.is_victory ? "#56e37a" : "#ff7b7b"};">${ex.is_victory ? "ПОБЕДА" : "ПОРАЖЕНИЕ"}</span>
+              </div>
+              <a href="${esc(ex.stratz_url)}" target="_blank" rel="noopener" class="btn btn-sm btn-ghost" style="text-decoration:none;">Матч #${ex.match_id} ↗</a>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+              <div style="display:flex;gap:10px;font-size:12px;flex-wrap:wrap;">
+                <span>K/D/A: <b>${ex.kills}/${ex.deaths}/${ex.assists}</b></span>
+                <span>GPM/XPM: <b>${ex.gpm}/${ex.xpm}</b></span>
+                <span>Урон: <b>${(ex.hero_damage / 1000).toFixed(1)}k</b></span>
+                <span>IMP: <b class="${ex.imp >= 0 ? "text-green" : "text-red"}">${ex.imp >= 0 ? "+" : ""}${ex.imp}</b></span>
+              </div>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                ${(ex.items || []).map((it) => `<img class="item-icon" src="${esc(it.icon)}" title="${esc(it.item_name)}" alt="${esc(it.item_name)}" />`).join("")}
+              </div>
+            </div>
+          </div>
+        `).join("")}
+      </div>` : "";
+
+    // 4. Сборки предметов (Стартовые + Core + Ситуативные + стадии Early/Late)
+    const renderItemsBlock = (title, items, showMin = true) => items?.length ? `
       <div class="chip">
         <div class="fw-700 text-gold" style="margin-bottom:8px;font-size:12px;">${title}</div>
-        <div style="display:flex;flex-wrap:wrap;gap:8px;">
-          ${items.slice(0, 8).map((it) => `
+        <div style="display:flex;flex-wrap:wrap;gap:7px;">
+          ${items.slice(0, 9).map((it) => `
             <div style="display:flex;align-items:center;gap:6px;background:var(--card);border:1px solid var(--border);border-radius:6px;padding:5px 8px;">
               <img class="item-icon" src="${esc(it.icon)}" alt="" />
               <div>
                 <div style="font-size:12px;font-weight:600;">${esc(it.item_name)}</div>
-                <div class="muted-label" style="font-size:10.5px;">~${it.avg_minute}м · <span style="color:${wrColor(it.win_rate).txt}">${it.win_rate.toFixed(1)}%</span></div>
+                <div class="muted-label" style="font-size:10.5px;">${showMin && it.avg_minute ? `~${it.avg_minute}м · ` : ""}<span style="color:${wrColor(it.win_rate).txt}">${it.win_rate.toFixed(1)}%</span></div>
               </div>
             </div>
           `).join("")}
         </div>
       </div>` : "";
 
-    const pb = data.pro_build;
-    const proHtml = pb ? `
-      <div class="chip">
-        <div class="fw-700 text-cyan" style="margin-bottom:8px;">7k+ Pro Build (${esc(pb.position_id)} · WR ${pb.win_rate.toFixed(1)}%)</div>
+    const itemsHtml = pb
+      ? renderItemsBlock("Стартовый закуп", pb.starting_items, false)
+        + renderItemsBlock("Ключевые предметы (Core 7k+)", pb.core_items, true)
+        + renderItemsBlock("Ситуативные предметы", pb.situational_items, true)
+      : renderItemsBlock("Ранняя игра (Early)", data.stages.early, true)
+        + renderItemsBlock("Ключевые предметы (Core)", data.stages.core, true)
+        + renderItemsBlock("Поздняя игра (Late)", data.stages.late, true);
+
+    // 5. Прокачка 1–10 и Таланты
+    const skillsHtml = pb && (pb.skill_order?.length || pb.talents?.length) ? `
+      <div class="chip" style="display:flex;flex-direction:column;gap:8px;">
         ${pb.skill_order?.length ? `
-          <div class="muted-label" style="margin-bottom:6px;">Прокачка 1–10 уровень:</div>
-          <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px;">
-            ${pb.skill_order.map((sk) => `<span class="badge" style="background:#1c2736;color:#7dd3fc;border:1px solid #2b3b50;">${sk.level}: ${esc(sk.slot_key)}</span>`).join("")}
+          <div>
+            <div class="fw-700 text-cyan" style="margin-bottom:6px;font-size:12px;">Прокачка способностей (1–10 уровень)</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              ${pb.skill_order.map((sk) => `
+                <div style="display:flex;flex-direction:column;align-items:center;gap:2px;background:#141e2b;border:1px solid #2b3b50;border-radius:6px;padding:4px 5px;min-width:44px;" title="Ур. ${sk.level}: ${esc(sk.ability_name)}">
+                  <span style="font-size:10px;font-weight:800;color:#7dd3fc;">Ур. ${sk.level}</span>
+                  ${sk.icon ? `<img src="${esc(sk.icon)}" alt="${esc(sk.ability_name)}" style="width:28px;height:28px;border-radius:4px;object-fit:cover;" />` : `<span style="font-size:10px;max-width:52px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(sk.ability_name)}</span>`}
+                </div>`).join("")}
+            </div>
           </div>` : ""}
         ${pb.talents?.length ? `
-          <div class="muted-label" style="margin-bottom:6px;">Таланты:</div>
-          <div style="display:flex;flex-direction:column;gap:5px;">
-            ${pb.talents.map((t) => `
-              <div style="display:grid;grid-template-columns:1fr 42px 1fr;gap:8px;font-size:11.5px;align-items:center;">
-                <div style="text-align:right;color:${t.left.pick_rate >= t.right.pick_rate ? "#f0b429" : "#94a3b8"}">${esc(t.left.name)} (${t.left.pick_rate.toFixed(0)}%)</div>
-                <div class="badge" style="background:#233042;color:#f0b429;">${t.level}</div>
-                <div style="color:${t.right.pick_rate > t.left.pick_rate ? "#f0b429" : "#94a3b8"}">${esc(t.right.name)} (${t.right.pick_rate.toFixed(0)}%)</div>
-              </div>`).join("")}
+          <div>
+            <div class="fw-700 text-cyan" style="margin-bottom:6px;font-size:12px;">Дерево талантов (10 / 15 / 20 / 25)</div>
+            <div style="display:flex;flex-direction:column;gap:5px;">
+              ${pb.talents.map((t) => `
+                <div style="display:grid;grid-template-columns:1fr 42px 1fr;gap:8px;font-size:11.5px;align-items:center;">
+                  <div style="text-align:right;color:${t.left.pick_rate >= t.right.pick_rate ? "#f0b429" : "#94a3b8"}">${esc(t.left.name)} <b>(${t.left.pick_rate.toFixed(0)}%)</b></div>
+                  <div class="badge" style="background:#233042;color:#f0b429;">${t.level}</div>
+                  <div style="color:${t.right.pick_rate > t.left.pick_rate ? "#f0b429" : "#94a3b8"}">${esc(t.right.name)} <b>(${t.right.pick_rate.toFixed(0)}%)</b></div>
+                </div>`).join("")}
+            </div>
           </div>` : ""}
       </div>` : "";
 
-    const bodyHtml = renderStage("Ранняя игра (Early)", data.stages.early)
-      + renderStage("Ключевые предметы (Core)", data.stages.core)
-      + renderStage("Поздняя игра (Late)", data.stages.late)
-      + proHtml;
-    document.getElementById("modal-body").innerHTML = bodyHtml || `<div class="muted-label">Для этого героя пока нет кэшированных сборок в локальной БД.</div>`;
+    // 6. Лучшие/худшие матчапы и союзники
+    const mu = data.matchups || {};
+    const renderMuCol = (title, list, posCol) => list?.length ? `
+      <div class="chip" style="padding:8px 10px;">
+        <div class="fw-700" style="font-size:11.5px;margin-bottom:6px;color:${posCol};">${title}</div>
+        <div style="display:flex;flex-direction:column;gap:5px;">
+          ${list.map((x) => `
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;">
+              <div class="hero-cell"><img class="hero-icon" src="${esc(x.icon)}" alt="" /><span>${esc(x.hero_name)}</span></div>
+              <span class="fw-800" style="color:${x.synergy >= 0 ? "#56e37a" : "#ff7b7b"}">${x.synergy >= 0 ? "+" : ""}${x.synergy.toFixed(1)}%</span>
+            </div>`).join("")}
+        </div>
+      </div>` : "";
+    const muHtml = (mu.good_against?.length || mu.bad_against?.length || mu.best_with?.length) ? `
+      <div class="grid-3">
+        ${renderMuCol("Силён против", mu.good_against, "#56e37a")}
+        ${renderMuCol("Тяжело против", mu.bad_against, "#ff7b7b")}
+        ${renderMuCol("Лучшие союзники", mu.best_with, "#7dd3fc")}
+      </div>` : "";
+
+    const bodyHtml = posTabsHtml + headHtml + examplesHtml + itemsHtml + skillsHtml + muHtml;
+    const modalBody = document.getElementById("modal-body");
+    modalBody.innerHTML = bodyHtml || `<div class="muted-label">Не удалось загрузить гайд для этого героя (проверьте STRATZ API ключ в Настройках).</div>`;
+    modalBody.querySelectorAll("[data-hero-pos-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => openHeroBuildsModal(heroId, btn.dataset.heroPosTab));
+    });
   } catch (err) {
     document.getElementById("modal-body").innerHTML = `<div class="text-red">${esc(err.message)}</div>`;
   }
@@ -1734,13 +1874,16 @@ async function renderMatches(view) {
 
             ${detail.report.mistakes?.length ? `
               <div style="display:flex;flex-direction:column;gap:5px;">
-                <div class="fw-700" style="font-size:12.5px;">Ключевые моменты и ошибки матча</div>
-                ${detail.report.mistakes.map((mk) => `
+                <div class="fw-700" style="font-size:12.5px;">Ключевые моменты, дуэли 10 игроков и ошибки матча</div>
+                ${detail.report.mistakes.map((mk) => {
+                  const bg = mk.severity === "high" ? "#3b171b" : mk.severity === "good" ? "#133624" : mk.severity === "info" ? "#162736" : "#2d2412";
+                  const col = mk.severity === "high" ? "#ff7b7b" : mk.severity === "good" ? "#56e37a" : mk.severity === "info" ? "#7dd3fc" : "#f0b429";
+                  return `
                   <div class="chip" style="padding:7px 10px;font-size:12px;">
-                    <span class="badge" style="background:${mk.severity === "high" ? "#3b171b" : "#1f2a38"};color:${mk.severity === "high" ? "#ff7b7b" : "#f0b429"};margin-right:8px;">${esc(mk.category)}</span>
+                    <span class="badge" style="background:${bg};color:${col};margin-right:8px;">${esc(mk.category)}</span>
                     <span>${esc(mk.text)}</span>
-                  </div>
-                `).join("")}
+                  </div>`;
+                }).join("")}
               </div>` : ""}
 
             ${buildMatchScoreboardHtml(detail)}

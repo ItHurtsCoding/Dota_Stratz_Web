@@ -406,6 +406,59 @@ class StratzClient:
               matchCount
               winCount
             }}
+            matchUp(heroId: {int(hero_id)}, {basic_arg}take: 25) {{
+              with {{
+                heroId2
+                synergy
+                matchCount
+              }}
+              vs {{
+                heroId2
+                synergy
+                matchCount
+              }}
+            }}
+            guide(heroId: {int(hero_id)}, take: 10) {{
+              guides {{
+                matchId
+                match {{
+                  durationSeconds
+                  actualRank
+                  startDateTime
+                  players {{
+                    heroId
+                    position
+                    isVictory
+                    kills
+                    deaths
+                    assists
+                    numLastHits
+                    goldPerMinute
+                    experiencePerMinute
+                    networth
+                    heroDamage
+                    imp
+                    item0Id
+                    item1Id
+                    item2Id
+                    item3Id
+                    item4Id
+                    item5Id
+                    steamAccount {{
+                      name
+                      seasonRank
+                      proSteamAccount {{
+                        name
+                        team {{
+                          name
+                          tag
+                        }}
+                      }}
+                    }}
+                  }}
+                }}
+              }}
+            }}
           }}
         }}
         """

@@ -1541,7 +1541,7 @@ class DatabaseManager:
     # ------------------------------------------------------------------
     # Hero Pro Builds (7k+ / Divine-Immortal кэш)
     # ------------------------------------------------------------------
-    def save_hero_pro_build(self, build: HeroProBuild) -> None:
+    def save_hero_pro_build(self, build: HeroProBuild, extra: dict | None = None) -> None:
         now = utc_now_iso()
         payload = {
             "hero_id": build.hero_id,
@@ -1560,6 +1560,8 @@ class DatabaseManager:
                 for t in build.talents
             ],
         }
+        if extra:
+            payload.update(extra)
         with self.connect() as conn:
             conn.execute(
                 """
@@ -1577,6 +1579,87 @@ class DatabaseManager:
                     now,
                 ),
             )
+
+    def prune_expired_hero_pro_builds(self, ttl_seconds: int = 86400) -> int:
+        """Удаляет устаревшие кэшированные гайды героев старше ttl_seconds (по умолчанию 24ч)."""
+        now_ts = datetime.now(timezone.utc).timestamp()
+        removed = 0
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT hero_id, bracket_basic, position_id, updated_at FROM hero_pro_builds"
+            ).fetchall()
+            to_del: list[tuple[int, str, str]] = []
+            for r in rows:
+                try:
+                    dt = datetime.fromisoformat(str(r["updated_at"]).replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    if (now_ts - dt.timestamp()) >= ttl_seconds:
+                        to_del.append((int(r["hero_id"]), str(r["bracket_basic"]), str(r["position_id"])))
+                except Exception:
+                    to_del.append((int(r["hero_id"]), str(r["bracket_basic"]), str(r["position_id"])))
+            if to_del:
+                conn.executemany(
+                    "DELETE FROM hero_pro_builds WHERE hero_id = ? AND bracket_basic = ? AND position_id = ?",
+                    to_del,
+                )
+                removed = len(to_del)
+        return removed
+
+    def get_hero_pro_build_bundle(
+        self,
+        hero_id: int,
+        bracket_basic: str = "DIVINE_IMMORTAL",
+        position_id: str = "POSITION_2",
+        ttl_seconds: int = 86400,
+    ) -> tuple[HeroProBuild | None, dict, int | None]:
+        """Возвращает (HeroProBuild, raw_payload, age_seconds) если запись в локальном кэше ещё свежая (< TTL)."""
+        self.prune_expired_hero_pro_builds(ttl_seconds=ttl_seconds)
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT payload_json, updated_at
+                FROM hero_pro_builds
+                WHERE hero_id = ? AND bracket_basic = ? AND position_id = ?
+                """,
+                (int(hero_id), bracket_basic, position_id),
+            ).fetchone()
+        if not row:
+            return None, {}, None
+        try:
+            d = json.loads(row["payload_json"])
+            dt = datetime.fromisoformat(str(row["updated_at"]).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            age_sec = max(0, int(datetime.now(timezone.utc).timestamp() - dt.timestamp()))
+        except Exception:
+            return None, {}, None
+        if age_sec >= ttl_seconds:
+            return None, {}, None
+
+        build = HeroProBuild(
+            hero_id=int(d["hero_id"]),
+            hero_name=str(d.get("hero_name") or ""),
+            hero_internal_name=str(d.get("hero_internal_name") or ""),
+            bracket_basic=str(d.get("bracket_basic") or bracket_basic),
+            position_id=str(d.get("position_id") or position_id),
+            match_count=int(d.get("match_count") or 0),
+            win_rate=float(d.get("win_rate") or 0.0),
+            starting_items=[BuildItemStep(**x) for x in d.get("starting_items") or []],
+            skill_order=[BuildSkillStep(**x) for x in d.get("skill_order") or []],
+            core_items=[BuildItemStep(**x) for x in d.get("core_items") or []],
+            situational_items=[BuildItemStep(**x) for x in d.get("situational_items") or []],
+            talents=[
+                BuildTalentTier(
+                    level=int(t["level"]),
+                    left=BuildTalentChoice(**t["left"]),
+                    right=BuildTalentChoice(**t["right"]),
+                )
+                for t in d.get("talents") or []
+            ],
+            updated_at=str(row["updated_at"] or ""),
+        )
+        return build, d, age_sec
 
     def get_hero_pro_build(
         self, hero_id: int, bracket_basic: str = "DIVINE_IMMORTAL", position_id: str = "POSITION_2"

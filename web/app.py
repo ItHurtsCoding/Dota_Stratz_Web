@@ -7,6 +7,7 @@ import json
 import os
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -235,6 +236,85 @@ def create_app(
     sync_service = SyncService(db=db)
     assets = AssetManager()
 
+    # Локальный TTL-кэш: срезы меты (6ч) и гайды героев (24ч) с автоочисткой и защитой от дублей запросов
+    SLICE_META_TTL_SEC = 6 * 3600
+    HERO_GUIDE_TTL_SEC = 24 * 3600
+    hero_guide_locks_guard = threading.Lock()
+    hero_guide_locks: dict[tuple[int, str], threading.Lock] = {}
+    slice_refresh_lock = threading.Lock()
+    slice_refresh_running: set[str] = set()
+    slice_refresh_last_attempt: dict[str, float] = {}
+
+    def _iso_age_seconds(iso_str: str) -> int | None:
+        if not iso_str:
+            return None
+        try:
+            dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return max(0, int(datetime.now(timezone.utc).timestamp() - dt.timestamp()))
+        except Exception:
+            return None
+
+    def _check_or_refresh_slice(
+        kind: str,
+        game_mode: str = "ALL_PICK_RANKED",
+        bracket: str = "ALL",
+        position: str = "ALL",
+    ) -> dict[str, Any]:
+        """
+        Проверяет TTL (6ч) локального среза меты при переходе на вкладку:
+        - Автоматически стирает протухшие (>24ч) кэшированные гайды героев.
+        - Если срез устарел (>=6ч) и есть токен STRATZ — тихо запускает 1 фоновое обновление
+          (с защитой от повторных вызовов), не блокируя рендер страницы.
+        """
+        try:
+            db.prune_expired_hero_pro_builds(ttl_seconds=HERO_GUIDE_TTL_SEC)
+        except Exception:
+            pass
+
+        meta_key = f"last_sync_overview_meta_{game_mode}" if kind == "overview" else "last_sync_meta"
+        last_iso = db.get_meta(meta_key, "")
+        age_sec = _iso_age_seconds(last_iso)
+        is_stale = (age_sec is None) or (age_sec >= SLICE_META_TTL_SEC)
+        refresh_key = f"{kind}:{game_mode}:{bracket}:{position}"
+        is_refreshing = False
+
+        if is_stale and get_stratz_token() and db.get_heroes():
+            now_m = time.monotonic()
+            with slice_refresh_lock:
+                already = refresh_key in slice_refresh_running
+                last_try = slice_refresh_last_attempt.get(refresh_key, 0.0)
+                if not already and (now_m - last_try) >= 300.0:
+                    slice_refresh_running.add(refresh_key)
+                    slice_refresh_last_attempt[refresh_key] = now_m
+                    is_refreshing = True
+
+                    def _bg_slice() -> None:
+                        try:
+                            if kind == "overview":
+                                sync_service.sync_overview_role_meta(game_mode=game_mode, top_builds_per_role=3)
+                            else:
+                                sync_service.sync_meta(
+                                    game_mode=game_mode, bracket_id=bracket, position_id=position
+                                )
+                        except Exception:
+                            pass
+                        finally:
+                            with slice_refresh_lock:
+                                slice_refresh_running.discard(refresh_key)
+
+                    threading.Thread(target=_bg_slice, daemon=True, name=f"slice-{kind}").start()
+                elif already:
+                    is_refreshing = True
+
+        return {
+            "updated_label": format_relative_time(last_iso) if last_iso else "ещё не обновлялся",
+            "age_seconds": age_sec,
+            "ttl_hours": SLICE_META_TTL_SEC // 3600,
+            "is_refreshing": is_refreshing,
+        }
+
     # На Hugging Face Spaces (при старте контейнера с пустой БД) автоматически подтягиваем
     # справочники, 7k+ мету, 5 активных игроков и матчи команды в фоне.
     if os.getenv("SPACE_ID") or os.getenv("AUTO_SYNC_ON_EMPTY", "").strip().lower() in ("1", "true", "yes"):
@@ -413,6 +493,7 @@ def create_app(
     def api_overview(game_mode: str = "ALL_PICK_RANKED") -> dict[str, Any]:
         patch = db.get_latest_patch()
         eff_mode = game_mode or "ALL_PICK_RANKED"
+        slice_cache = _check_or_refresh_slice("overview", game_mode=eff_mode)
         all_matches = db.get_team_matches(game_mode=eff_mode, limit=500)
         five_stack = [m for m in all_matches if len(m.players) >= 5]
         small_party = [m for m in all_matches if 2 <= len(m.players) <= 4]
@@ -464,9 +545,26 @@ def create_app(
         active_summaries = [s for s in summaries if 1 <= s.slot <= 5]
         avg_medal, avg_mmr, spread = compute_average_team_rank([s.season_rank for s in active_summaries])
 
-        recent_team = all_matches[:10]
-        recent_wins = sum(1 for m in recent_team if m.is_victory)
-        recent_wr = round(recent_wins / len(recent_team) * 100.0, 1) if recent_team else 0.0
+        # Форма команды (общий винрейт команды за последние 10 командных матчей: 2+ своих в стаке, без соло-игр!)
+        all_modes_party = db.get_team_matches(party_only=True, game_mode="ALL", limit=200)
+        if not all_modes_party:
+            all_modes_party = db.get_team_matches(game_mode="ALL", limit=200)
+
+        def _form_slice(lst: list) -> dict[str, Any]:
+            sub = lst[:10]
+            rw = sum(1 for m in sub if m.is_victory)
+            return {
+                "recent_matches": len(sub),
+                "recent_wins": rw,
+                "recent_losses": len(sub) - rw,
+                "recent_wr": round(rw / len(sub) * 100.0, 1) if sub else 0.0,
+                "streak": ["W" if m.is_victory else "L" for m in sub],
+            }
+
+        form_ranked = _form_slice([m for m in all_modes_party if m.game_mode == "ALL_PICK_RANKED"])
+        form_other = _form_slice([m for m in all_modes_party if m.game_mode != "ALL_PICK_RANKED"])
+        form_all = _form_slice(all_modes_party)
+        recent_default = form_ranked if form_ranked["recent_matches"] > 0 else form_all
 
         role_meta_raw = db.get_overview_role_meta(game_mode=game_mode, limit_per_role=8)
         if not any(role_meta_raw.values()) and game_mode != "ALL_PICK_RANKED":
@@ -497,6 +595,7 @@ def create_app(
 
         return {
             "game_mode": game_mode,
+            "slice_cache": slice_cache,
             "patch": {
                 "version": patch.version if patch else "—",
                 "release_timestamp": patch.release_timestamp if patch else 0,
@@ -506,11 +605,15 @@ def create_app(
             "last_5stack": last_5stack,
             "avg_rank": {"medal": avg_medal, "mmr": avg_mmr, "spread": spread},
             "team_form": {
-                "recent_matches": len(recent_team),
-                "recent_wins": recent_wins,
-                "recent_wr": recent_wr,
+                "recent_matches": recent_default["recent_matches"],
+                "recent_wins": recent_default["recent_wins"],
+                "recent_losses": recent_default["recent_losses"],
+                "recent_wr": recent_default["recent_wr"],
                 "total_matches_db": len(all_matches),
-                "streak": ["W" if m.is_victory else "L" for m in recent_team],
+                "streak": recent_default["streak"],
+                "ranked": form_ranked,
+                "other": form_other,
+                "all": form_all,
             },
             "role_meta": role_meta_out,
             "team_summaries": [
@@ -543,6 +646,7 @@ def create_app(
         bracket: str = "ALL",
         position: str = "ALL",
     ) -> dict[str, Any]:
+        slice_cache = _check_or_refresh_slice("meta", game_mode=game_mode, bracket=bracket, position=position)
         rows = db.get_meta_stats(game_mode=game_mode, bracket_id=bracket, position_id=position)
         total_picks = sum(r.match_count for r in rows)
         role_shares: dict[int, dict[str, float]] = {}
@@ -596,6 +700,7 @@ def create_app(
             "bracket": bracket,
             "position": position,
             "total_heroes": len(out),
+            "slice_cache": slice_cache,
             "rows": out,
         }
 
@@ -603,10 +708,91 @@ def create_app(
     def api_hero_builds(
         hero_id: int,
         bracket: str = "ALL",
-        position: str = "ALL",
+        position: str = "AUTO",
+        game_mode: str = "ALL_PICK_RANKED",
     ) -> dict[str, Any]:
-        rows = db.get_hero_item_builds(hero_id=hero_id, bracket_id=bracket, position_id=position, limit=40)
-        if not rows and (bracket != "ALL" or position != "ALL"):
+        # 1. Доли и статистика героя по всем 5 позициям (чтобы выбрать профильную роль и дать переключатель POS 1–5)
+        rm = db.get_overview_role_meta(game_mode=game_mode, limit_per_role=200)
+        if not any(rm.values()) and game_mode != "ALL_PICK_RANKED":
+            rm = db.get_overview_role_meta(game_mode="ALL_PICK_RANKED", limit_per_role=200)
+
+        pos_counts: dict[str, int] = {}
+        pos_entry_map: dict[str, Any] = {}
+        for pid in ("POSITION_1", "POSITION_2", "POSITION_3", "POSITION_4", "POSITION_5"):
+            e = next((x for x in (rm.get(pid) or []) if x.hero_id == hero_id), None)
+            if e is not None:
+                pos_counts[pid] = max(0, int(e.match_count or 0))
+                pos_entry_map[pid] = e
+
+        tot_pos_g = sum(pos_counts.values())
+        position_shares: list[dict[str, Any]] = []
+        for idx_p, pid in enumerate(("POSITION_1", "POSITION_2", "POSITION_3", "POSITION_4", "POSITION_5"), start=1):
+            e = pos_entry_map.get(pid)
+            mc = pos_counts.get(pid, 0)
+            sh = round((mc / tot_pos_g) * 100.0, 1) if tot_pos_g > 0 else 0.0
+            position_shares.append(
+                {
+                    "slot": idx_p,
+                    "position_id": pid,
+                    "role_name": ROLE_LABELS[idx_p],
+                    "match_count": mc,
+                    "share_pct": sh,
+                    "win_rate": round(float(e.win_rate), 1) if e is not None else None,
+                    "tier": str(e.tier) if e is not None else "",
+                }
+            )
+
+        valid_positions = {"POSITION_1", "POSITION_2", "POSITION_3", "POSITION_4", "POSITION_5"}
+        if position in valid_positions:
+            eff_pos = position
+        elif pos_counts:
+            eff_pos = max(pos_counts.items(), key=lambda kv: kv[1])[0]
+        else:
+            eff_pos = "POSITION_1"
+
+        # 2. Локальный TTL-кэш (24ч) -> если нет или устарел, тихо парсим за 1 запрос STRATZ!
+        pro_build, raw_payload, age_sec = db.get_hero_pro_build_bundle(
+            hero_id=hero_id,
+            bracket_basic="DIVINE_IMMORTAL",
+            position_id=eff_pos,
+            ttl_seconds=HERO_GUIDE_TTL_SEC,
+        )
+        auto_fetched = False
+        needs_fetch = (pro_build is None) or (int(raw_payload.get("guide_v") or 0) < 2)
+        if needs_fetch and get_stratz_token() and db.get_heroes():
+            lock_key = (int(hero_id), eff_pos)
+            with hero_guide_locks_guard:
+                lk = hero_guide_locks.setdefault(lock_key, threading.Lock())
+            with lk:
+                pro_build, raw_payload, age_sec = db.get_hero_pro_build_bundle(
+                    hero_id=hero_id,
+                    bracket_basic="DIVINE_IMMORTAL",
+                    position_id=eff_pos,
+                    ttl_seconds=HERO_GUIDE_TTL_SEC,
+                )
+                if (pro_build is None) or (int(raw_payload.get("guide_v") or 0) < 2):
+                    try:
+                        rep = sync_service.sync_hero_pro_build(
+                            hero_id=hero_id,
+                            bracket_basic="DIVINE_IMMORTAL",
+                            position_id=eff_pos,
+                        )
+                        if rep.ok:
+                            auto_fetched = True
+                            pro_build, raw_payload, age_sec = db.get_hero_pro_build_bundle(
+                                hero_id=hero_id,
+                                bracket_basic="DIVINE_IMMORTAL",
+                                position_id=eff_pos,
+                                ttl_seconds=HERO_GUIDE_TTL_SEC,
+                            )
+                    except Exception:
+                        pass
+
+        # 3. Стадии предметов (Early / Core / Late) из кэша сборок
+        rows = db.get_hero_item_builds(hero_id=hero_id, bracket_id="DIVINE_IMMORTAL", position_id=eff_pos, limit=40)
+        if not rows:
+            rows = db.get_hero_item_builds(hero_id=hero_id, bracket_id=bracket, position_id=eff_pos, limit=40)
+        if not rows:
             rows = db.get_hero_item_builds(hero_id=hero_id, bracket_id="ALL", position_id="ALL", limit=40)
 
         stages: dict[str, list[dict[str, Any]]] = {"early": [], "core": [], "late": []}
@@ -624,8 +810,6 @@ def create_app(
                 }
             )
 
-        pro_pos = position if position != "ALL" else "POSITION_1"
-        pro_build = db.get_hero_pro_build(hero_id=hero_id, bracket_basic="DIVINE_IMMORTAL", position_id=pro_pos)
         pro_dict = None
         if pro_build:
             pro_dict = {
@@ -638,7 +822,7 @@ def create_app(
                         "icon": item_icon_url(x.item_internal_name),
                         "win_rate": x.win_rate,
                     }
-                    for x in pro_build.starting_items[:6]
+                    for x in pro_build.starting_items[:7]
                 ],
                 "core_items": [
                     {
@@ -647,7 +831,7 @@ def create_app(
                         "avg_minute": round(x.avg_minute),
                         "win_rate": x.win_rate,
                     }
-                    for x in pro_build.core_items[:8]
+                    for x in pro_build.core_items[:9]
                 ],
                 "situational_items": [
                     {
@@ -659,20 +843,100 @@ def create_app(
                     for x in pro_build.situational_items[:8]
                 ],
                 "skill_order": [
-                    {"level": sk.level, "slot_key": sk.slot_key, "ability_name": sk.ability_name}
+                    {
+                        "level": sk.level,
+                        "ability_id": sk.ability_id,
+                        "ability_name": sk.ability_name,
+                        "ability_slug": sk.ability_slug,
+                        "icon": f"https://cdn.fastly.steamstatic.com/apps/dota2/images/dota_react/abilities/{sk.ability_slug}.png" if sk.ability_slug else "",
+                    }
                     for sk in pro_build.skill_order[:10]
                 ],
                 "talents": [
                     {
                         "level": t.level,
-                        "left": {"name": t.left.ability_name, "pick_rate": t.left.pick_rate, "win_rate": t.left.win_rate},
-                        "right": {"name": t.right.ability_name, "pick_rate": t.right.pick_rate, "win_rate": t.right.win_rate},
+                        "left": {"name": t.left.label, "pick_rate": t.left.pick_pct, "win_rate": t.left.win_rate},
+                        "right": {"name": t.right.label, "pick_rate": t.right.pick_pct, "win_rate": t.right.win_rate},
                     }
                     for t in pro_build.talents
                 ],
             }
 
-        return {"hero_id": hero_id, "stages": stages, "pro_build": pro_dict}
+        pro_examples_out = []
+        for ex in raw_payload.get("pro_examples") or []:
+            pro_examples_out.append(
+                {
+                    "match_id": ex.get("match_id", 0),
+                    "player_name": ex.get("player_name", "Immortal"),
+                    "is_pro": bool(ex.get("is_pro")),
+                    "pro_team": ex.get("pro_team", ""),
+                    "rank": format_season_rank(ex.get("actual_rank")),
+                    "position_id": ex.get("position_id", ""),
+                    "is_victory": bool(ex.get("is_victory")),
+                    "duration_seconds": int(ex.get("duration_seconds") or 0),
+                    "kills": int(ex.get("kills") or 0),
+                    "deaths": int(ex.get("deaths") or 0),
+                    "assists": int(ex.get("assists") or 0),
+                    "last_hits": int(ex.get("last_hits") or 0),
+                    "gpm": int(ex.get("gpm") or 0),
+                    "xpm": int(ex.get("xpm") or 0),
+                    "networth": int(ex.get("networth") or 0),
+                    "hero_damage": int(ex.get("hero_damage") or 0),
+                    "imp": int(ex.get("imp") or 0),
+                    "items": [
+                        {
+                            "item_name": it.get("item_name", ""),
+                            "icon": item_icon_url(it.get("item_internal_name", "")),
+                        }
+                        for it in (ex.get("items") or [])
+                    ],
+                    "stratz_url": f"https://stratz.com/matches/{ex.get('match_id', 0)}",
+                }
+            )
+
+        def _enrich_mu(lst: list[dict]) -> list[dict]:
+            return [
+                {
+                    "hero_id": x.get("hero_id", 0),
+                    "hero_name": x.get("hero_name", ""),
+                    "icon": hero_icon_url(x.get("hero_internal_name", "")),
+                    "synergy": x.get("synergy", 0.0),
+                    "match_count": x.get("match_count", 0),
+                }
+                for x in (lst or [])
+            ]
+
+        matchups_out = {
+            "good_against": _enrich_mu(raw_payload.get("good_against") or []),
+            "bad_against": _enrich_mu(raw_payload.get("bad_against") or []),
+            "best_with": _enrich_mu(raw_payload.get("best_with") or []),
+        }
+
+        if age_sec is None:
+            age_lbl = "нет кэша"
+        elif age_sec < 60:
+            age_lbl = "только что"
+        elif age_sec < 3600:
+            age_lbl = f"{age_sec // 60} мин назад"
+        else:
+            age_lbl = f"{age_sec // 3600} ч назад"
+
+        return {
+            "hero_id": hero_id,
+            "position_id": eff_pos,
+            "position_shares": position_shares,
+            "stages": stages,
+            "pro_build": pro_dict,
+            "pro_examples": pro_examples_out,
+            "matchups": matchups_out,
+            "cache_info": {
+                "cached": (pro_build is not None) and (not auto_fetched),
+                "auto_fetched": auto_fetched,
+                "age_seconds": age_sec,
+                "age_label": age_lbl,
+                "ttl_hours": HERO_GUIDE_TTL_SEC // 3600,
+            },
+        }
 
     # ------------------------------------------------------------------
     # 3. Team Roster & Player Hero Synergy Analysis
