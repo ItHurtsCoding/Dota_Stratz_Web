@@ -298,15 +298,39 @@ def predict_draft_win_probability(
     ally_syn = max(0.0, (evaluation.synergy_score - 55.0) / 14.0)
 
     ec = evaluation.enemy_comparison
-    enemy_vs = float(ec.avg_vs_pct) if (ec is not None and ec.avg_vs_pct is not None) else 0.0
+    base_enemy_vs = float(ec.avg_vs_pct) if (ec is not None and ec.avg_vs_pct is not None) else 0.0
+    if ec is not None:
+        # Если у врага сломаны позиции (Dark Seer Carry, Medusa Sup и т.д.), это даёт прямой перевес в матчапе
+        role_gap_vs = max(-3.0, min(4.2, (evaluation.role_fit_score - ec.enemy_role_fit_score) * 0.055))
+        enemy_vs = max(-6.5, min(6.5, base_enemy_vs + role_gap_vs))
+    else:
+        enemy_vs = base_enemy_vs
 
-    # Мета-разница (если враги выбраны — сравниваем среднюю мету наших и вражеских героев)
+    # Мета-разница с учётом реальных позиций (офф-рол герой даёт низкий позиционный WR, а не общий 51%!)
     meta_rows = db.get_meta_stats(game_mode=game_mode, bracket_id="ALL", position_id="ALL")
     if not meta_rows and game_mode != "ALL_PICK_RANKED":
         meta_rows = db.get_meta_stats(game_mode="ALL_PICK_RANKED", bracket_id="ALL", position_id="ALL")
     meta_by_hid = {m.hero_id: float(m.win_rate) for m in meta_rows}
-    ally_m = float(np.mean([meta_by_hid.get(h, 50.0) for h in picked_ids])) if picked_ids else 50.0
-    if clean_enemies:
+
+    if evaluation.pick_reports:
+        ally_wrs = [
+            min(float(pr.meta_wr), 36.0) if (pr.role_fit_status == "terrible" and pr.meta_wr is not None)
+            else (35.0 if pr.role_fit_status == "terrible" else (float(pr.meta_wr) if pr.meta_wr is not None else meta_by_hid.get(pr.hero_id, 50.0)))
+            for pr in evaluation.pick_reports
+        ]
+        ally_m = float(np.mean(ally_wrs))
+    else:
+        ally_m = float(np.mean([meta_by_hid.get(h, 50.0) for h in picked_ids])) if picked_ids else 50.0
+
+    if ec is not None and ec.enemy_picks:
+        en_wrs = [
+            float(ep.meta_wr) if ep.meta_wr is not None
+            else (34.0 if ep.role_fit_status == "terrible" else meta_by_hid.get(ep.hero_id, 50.0))
+            for ep in ec.enemy_picks
+        ]
+        enemy_m = float(np.mean(en_wrs))
+        meta_diff = max(-14.0, min(14.0, ally_m - enemy_m))
+    elif clean_enemies:
         enemy_m = float(np.mean([meta_by_hid.get(h, 50.0) for h in clean_enemies]))
         meta_diff = ally_m - enemy_m
     else:

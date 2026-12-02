@@ -2397,13 +2397,17 @@ async function renderDraft(view) {
 
         ${ec.lane_matchups?.length ? `
           <div>
-            <div class="fw-700" style="font-size:12px;margin-bottom:6px;">Полейновый матчап (с учётом позиций 1–5)</div>
+            <div class="fw-700" style="font-size:12px;margin-bottom:6px;">Полейновый матчап (с учётом позиций 1–5 и офф-ролов)</div>
             <div class="grid-3">
-              ${ec.lane_matchups.map((lm) => `
+              ${ec.lane_matchups.map((lm) => {
+                const lDeltaStr = lm.laning_delta > 0 ? `+${lm.laning_delta}` : `${lm.laning_delta}`;
+                const badgeBg = lm.score >= 70 ? "#0f3d23" : lm.verdict_level === "good" ? "#133624" : lm.score <= 30 ? "#4a1219" : lm.verdict_level === "bad" ? "#3b171b" : "#212a36";
+                const badgeCol = lm.verdict_level === "good" ? "#56e37a" : lm.verdict_level === "bad" ? "#ff7b7b" : "#cbd5e1";
+                return `
                 <div class="chip" style="border-left:3px solid ${lm.verdict_level === "good" ? "#2ea043" : lm.verdict_level === "bad" ? "#dc3545" : "#475569"};display:flex;flex-direction:column;gap:4px;">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                     <span class="fw-700" style="font-size:12px;">${esc(lm.lane_label.split(" (")[0])}</span>
-                    <span class="badge" style="background:${lm.verdict_level === "good" ? "#133624" : lm.verdict_level === "bad" ? "#3b171b" : "#212a36"};color:${lm.verdict_level === "good" ? "#56e37a" : lm.verdict_level === "bad" ? "#ff7b7b" : "#cbd5e1"};">${esc(lm.verdict_label)}</span>
+                    <span class="badge" style="background:${badgeBg};color:${badgeCol};">${esc(lm.verdict_label)} · ${lm.score}%</span>
                   </div>
                   <div style="font-size:11.5px;">
                     <span class="text-green fw-700">${esc(lm.our_heroes.join(" + "))}</span>
@@ -2411,10 +2415,11 @@ async function renderDraft(view) {
                     <span class="text-red fw-700">${esc(lm.enemy_heroes.join(" + "))}</span>
                   </div>
                   <div class="muted-label" style="font-size:11px;">
-                    ${lm.avg_vs_pct !== null ? `STRATZ vs: ${lm.avg_vs_pct >= 0 ? "+" : ""}${lm.avg_vs_pct.toFixed(1)}% · ` : ""}Лейнинг: ${lm.laning_delta >= 0 ? "+" : ""}${lm.laning_delta}
+                    ${lm.avg_vs_pct !== null ? `Матчап vs: ${lm.avg_vs_pct > 0 ? "+" : ""}${lm.avg_vs_pct.toFixed(1)}% · ` : ""}Лейнинг: ${lDeltaStr}
                   </div>
-                </div>
-              `).join("")}
+                  ${lm.note ? `<div style="font-size:11px;font-weight:700;color:${lm.verdict_level === "good" ? "#56e37a" : lm.verdict_level === "bad" ? "#ff7b7b" : "#f0b429"};">${esc(lm.note)}</div>` : ""}
+                </div>`;
+              }).join("")}
             </div>
           </div>` : ""}
 

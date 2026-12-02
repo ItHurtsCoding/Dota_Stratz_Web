@@ -151,3 +151,45 @@ def test_reserve_roster_and_active_only_sync(tmp_path: Path, monkeypatch) -> Non
     team2 = client.get("/api/team").json()
     assert team2["slots"]["1"]["steam_account_id"] == 100006
     assert {m["steam_account_id"] for m in team2["reserve"]} == {100001, 100007}
+
+
+def test_draft_offrole_matchup_mechanics(tmp_path: Path) -> None:
+    """Off-role grief picks (e.g. Dark Seer Carry + Medusa Support) must make lanes and overall matchup easily winnable."""
+    db_file = tmp_path / "draft_offrole.db"
+    app = create_app(db_path=db_file)
+    from src.database.db import DatabaseManager
+
+    db = DatabaseManager(db_file)
+    db.upsert_heroes(
+        [
+            Hero(hero_id=8, name="juggernaut", display_name="Juggernaut", primary_attr="agi"),
+            Hero(hero_id=137, name="primal_beast", display_name="Primal Beast", primary_attr="str"),
+            Hero(hero_id=135, name="dawnbreaker", display_name="Dawnbreaker", primary_attr="str"),
+            Hero(hero_id=119, name="dark_willow", display_name="Dark Willow", primary_attr="all"),
+            Hero(hero_id=87, name="disruptor", display_name="Disruptor", primary_attr="int"),
+            Hero(hero_id=55, name="dark_seer", display_name="Dark Seer", primary_attr="all"),
+            Hero(hero_id=94, name="medusa", display_name="Medusa", primary_attr="agi"),
+            Hero(hero_id=2, name="axe", display_name="Axe", primary_attr="str"),
+            Hero(hero_id=105, name="techies", display_name="Techies", primary_attr="all"),
+            Hero(hero_id=50, name="dazzle", display_name="Dazzle", primary_attr="all"),
+        ]
+    )
+
+    client = TestClient(app)
+    r = client.post(
+        "/api/draft/evaluate",
+        json={
+            "ally_slots": {"1": 8, "2": 137, "3": 135, "4": 119, "5": 87},
+            "enemy_slots": {"1": 55, "2": 2, "3": 105, "4": 50, "5": 94},  # Dark Seer Pos1, Medusa Pos5!
+        },
+    )
+    assert r.status_code == 200
+    data = r.json()
+    ec = data["evaluation"]["enemy_comparison"]
+    assert ec["matchup_score"] >= 80
+    assert ec["verdict_label"] == "Лёгкий матчап"
+    hard_lane = next(lm for lm in ec["lane_matchups"] if lm["lane_key"] == "hard")
+    assert hard_lane["verdict_label"] == "Лёгкая победа"
+    assert hard_lane["score"] >= 80
+    assert "Dark Seer" in hard_lane["note"] and "Medusa" in hard_lane["note"]
+    assert data["prediction"]["win_prob_pct"] >= 65.0
