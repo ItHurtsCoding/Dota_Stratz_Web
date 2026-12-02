@@ -1,0 +1,13 @@
+.git
+.venv
+.env
+.pytest_cache
+__pycache__
+*.pyc
+data/*.db
+data/*.db-wal
+data/*.db-shm
+images/heroes
+images/items
+images/abilities
+images/avatars

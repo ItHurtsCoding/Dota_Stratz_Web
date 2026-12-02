@@ -17,16 +17,23 @@ IS_FROZEN = bool(getattr(sys, "frozen", False))
 PROJECT_ROOT = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parent.parent
 BUNDLE_ROOT = Path(getattr(sys, "_MEIPASS", PROJECT_ROOT)) if IS_FROZEN else PROJECT_ROOT
 
-ASSETS_DIR = BUNDLE_ROOT / "assets"
-FONTS_DIR = ASSETS_DIR / "fonts"
-DATA_DIR = PROJECT_ROOT / "data"
-DB_PATH = DATA_DIR / "dota_meta.db"
-_user_roster = DATA_DIR / "team_roster.json"
-DEFAULT_TEAM_ROSTER_PATH = _user_roster if _user_roster.exists() else (BUNDLE_ROOT / "data" / "team_roster.json")
 ENV_PATH = PROJECT_ROOT / ".env"
 
 # Загружаем переменные окружения из .env (если существует)
 load_dotenv(dotenv_path=ENV_PATH, override=False)
+
+ASSETS_DIR = BUNDLE_ROOT / "assets"
+FONTS_DIR = ASSETS_DIR / "fonts"
+DATA_DIR = Path(os.getenv("DATA_DIR", str(PROJECT_ROOT / "data")))
+DB_PATH = DATA_DIR / "dota_meta.db"
+_user_roster = DATA_DIR / "team_roster.json"
+DEFAULT_TEAM_ROSTER_PATH = (
+    _user_roster
+    if _user_roster.exists()
+    else (PROJECT_ROOT / "data" / "team_roster.json")
+    if (PROJECT_ROOT / "data" / "team_roster.json").exists()
+    else (BUNDLE_ROOT / "data" / "team_roster.json")
+)
 
 # Локальное хранилище иконок героев, предметов, способностей, аватаров и иконки приложения
 IMAGES_DIR = Path(os.getenv("IMAGES_DIR", str(PROJECT_ROOT / "images")))

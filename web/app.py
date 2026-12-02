@@ -193,8 +193,12 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         app.mount("/media", StaticFiles(directory=str(IMAGES_DIR)), name="media")
 
     # ------------------------------------------------------------------
-    # Entrypoint HTML
+    # Entrypoint HTML & Healthcheck
     # ------------------------------------------------------------------
+    @app.get("/health", include_in_schema=False)
+    def healthcheck() -> dict[str, str]:
+        return {"status": "ok"}
+
     @app.get("/", include_in_schema=False)
     def serve_index():
         idx = FRONTEND_DIR / "index.html"
