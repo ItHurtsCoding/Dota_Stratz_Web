@@ -467,38 +467,49 @@ class StratzClient:
     def fetch_overview_role_meta_7k(
         self,
         game_mode: str = "ALL_PICK_RANKED",
+        rank_tier: str = "IMMORTAL",
     ) -> StratzCallResult:
         """
-        1 ОДИН комбинированный GraphQL-запрос -> Immortal мета (максимально близко к 7k+) сразу по ВСЕМ 5 позициям (Pos 1–5).
-        Исключаем Divine, чтобы убрать пабовый шум и узких чизовых героев.
+        1 ОДИН комбинированный GraphQL-запрос -> мета сразу по ВСЕМ 5 позициям (Pos 1–5)
+        для выбранного ранга:
+          - IMMORTAL: [IMMORTAL] (7k+)
+          - DIVINE:   [DIVINE]
+          - OTHER:    [HERALD, GUARDIAN, CRUSADER, ARCHON, LEGEND, ANCIENT] (все остальные ранги)
         """
         if game_mode not in GAME_MODES_BY_CODE:
             raise ValueError(f"Неизвестный режим игры: {game_mode}")
 
+        tier_key = (rank_tier or "IMMORTAL").strip().upper()
+        bracket_expr = {
+            "IMMORTAL": "IMMORTAL",
+            "DIVINE": "DIVINE",
+            "OTHER": "HERALD, GUARDIAN, CRUSADER, ARCHON, LEGEND, ANCIENT",
+        }.get(tier_key, "IMMORTAL")
+
         query = f"""
         query OverviewRoleMeta7k {{
           heroStats {{
-            p1: winWeek(take: 1, gameModeIds: [{game_mode}], bracketIds: [IMMORTAL], positionIds: [POSITION_1]) {{
+            p1: winWeek(take: 1, gameModeIds: [{game_mode}], bracketIds: [{bracket_expr}], positionIds: [POSITION_1]) {{
               heroId
               matchCount
               winCount
             }}
-            p2: winWeek(take: 1, gameModeIds: [{game_mode}], bracketIds: [IMMORTAL], positionIds: [POSITION_2]) {{
+            p2: winWeek(take: 1, gameModeIds: [{game_mode}], bracketIds: [{bracket_expr}], positionIds: [POSITION_2]) {{
               heroId
               matchCount
               winCount
             }}
-            p3: winWeek(take: 1, gameModeIds: [{game_mode}], bracketIds: [IMMORTAL], positionIds: [POSITION_3]) {{
+            p3: winWeek(take: 1, gameModeIds: [{game_mode}], bracketIds: [{bracket_expr}], positionIds: [POSITION_3]) {{
               heroId
               matchCount
               winCount
             }}
-            p4: winWeek(take: 1, gameModeIds: [{game_mode}], bracketIds: [IMMORTAL], positionIds: [POSITION_4]) {{
+            p4: winWeek(take: 1, gameModeIds: [{game_mode}], bracketIds: [{bracket_expr}], positionIds: [POSITION_4]) {{
               heroId
               matchCount
               winCount
             }}
-            p5: winWeek(take: 1, gameModeIds: [{game_mode}], bracketIds: [IMMORTAL], positionIds: [POSITION_5]) {{
+            p5: winWeek(take: 1, gameModeIds: [{game_mode}], bracketIds: [{bracket_expr}], positionIds: [POSITION_5]) {{
               heroId
               matchCount
               winCount

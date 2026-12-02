@@ -1639,27 +1639,35 @@ class SyncService:
         self,
         game_mode: str = "ALL_PICK_RANKED",
         top_builds_per_role: int = 5,
+        rank_tier: str = "IMMORTAL",
     ) -> SyncReport:
         """
-        Обновляет 5-колоночную витрину 7000+ MMR Meta (Pos 1–5) + компактные билды Топ-5 на роль.
+        Обновляет 5-колоночную витрину меты (Pos 1–5) + компактные билды Топ-5 на роль
+        для выбранного ранга (IMMORTAL / DIVINE / OTHER).
         Всего 2 GraphQL-запроса STRATZ (1 запрос на все 5 позиций + 1 batch-запрос на 25 билдов).
         """
         if not self.db.get_heroes() or not self.db.get_items(include_recipes=True):
             self.sync_constants()
 
+        tier_key = (rank_tier or "IMMORTAL").strip().upper()
+        if tier_key not in ("IMMORTAL", "DIVINE", "OTHER"):
+            tier_key = "IMMORTAL"
+        storage_key = game_mode if tier_key == "IMMORTAL" else f"{game_mode}::{tier_key}"
+        tier_label = {"IMMORTAL": "Immortal 7k+", "DIVINE": "Divine", "OTHER": "Herald–Ancient"}[tier_key]
+
         client = self._get_stratz_client()
         api_calls = 0
         try:
-            res = client.fetch_overview_role_meta_7k(game_mode=game_mode)
+            res = client.fetch_overview_role_meta_7k(game_mode=game_mode, rank_tier=tier_key)
             api_calls += 1
-            self.db.log_api_call("STRATZ", f"overview_role_meta_7k:{game_mode}", res.status_code, res.duration_ms, cost_units=1)
+            self.db.log_api_call("STRATZ", f"overview_role_meta:{storage_key}", res.status_code, res.duration_ms, cost_units=1)
             self._save_rate_limit_headers(res.rate_limit_headers)
         except StratzAuthError as exc:
-            self.db.log_api_call("STRATZ", f"overview_role_meta_7k:{game_mode}", 401, 0, cost_units=0, error_message=str(exc))
+            self.db.log_api_call("STRATZ", f"overview_role_meta:{storage_key}", 401, 0, cost_units=0, error_message=str(exc))
             return SyncReport(ok=False, message=str(exc))
         except (StratzError, Exception) as exc:
-            self.db.log_api_call("STRATZ", f"overview_role_meta_7k:{game_mode}", 500, 0, cost_units=0, error_message=str(exc))
-            return SyncReport(ok=False, message=f"Ошибка загрузки 7k+ меты по ролям: {exc}")
+            self.db.log_api_call("STRATZ", f"overview_role_meta:{storage_key}", 500, 0, cost_units=0, error_message=str(exc))
+            return SyncReport(ok=False, message=f"Ошибка загрузки меты ({tier_label}) по ролям: {exc}")
 
         hs = res.data.get("heroStats") or {}
         pos_keys = [
@@ -1684,7 +1692,8 @@ class SyncService:
         # 2-й запрос: batch-загрузка компактных билдов для Топ-5 × 5 ролей = 25 пар
         if build_pairs:
             try:
-                b_res = client.fetch_batch_role_item_builds(build_pairs, bracket_basic="DIVINE_IMMORTAL")
+                b_basic = "LEGEND_ANCIENT" if tier_key == "OTHER" else "DIVINE_IMMORTAL"
+                b_res = client.fetch_batch_role_item_builds(build_pairs, bracket_basic=b_basic)
                 api_calls += 1
                 self.db.log_api_call("STRATZ", f"overview_batch_builds:{len(build_pairs)}", b_res.status_code, b_res.duration_ms, cost_units=1)
                 self._save_rate_limit_headers(b_res.rate_limit_headers)
@@ -1698,11 +1707,11 @@ class SyncService:
             except Exception as exc:
                 self.db.log_api_call("STRATZ", "overview_batch_builds", 500, 0, cost_units=0, error_message=str(exc))
 
-        saved = self.db.replace_overview_role_meta(game_mode=game_mode, by_position=by_pos)
-        self.db.set_meta(f"last_sync_overview_meta_{game_mode}", utc_now_iso())
+        saved = self.db.replace_overview_role_meta(game_mode=storage_key, by_position=by_pos)
+        self.db.set_meta(f"last_sync_overview_meta_{storage_key}", utc_now_iso())
         return SyncReport(
             ok=True,
-            message=f"7k+ мета по 5 ролям обновлена ({saved} героев, {api_calls} запроса STRATZ).",
+            message=f"Мета {tier_label} по 5 ролям обновлена ({saved} героев, {api_calls} запроса STRATZ).",
             api_calls_made=api_calls,
             meta_rows_updated=saved,
         )

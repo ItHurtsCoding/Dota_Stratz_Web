@@ -17,6 +17,7 @@ const state = {
   activeTab: "overview",
   gameMode: "ALL_PICK_RANKED",
   overviewFormMode: "ranked", // "ranked" | "other" | "all"
+  overviewRankTier: "IMMORTAL", // "IMMORTAL" | "DIVINE" | "OTHER"
   // Meta filters
   metaBracket: "ALL",
   metaPosition: "ALL",
@@ -292,7 +293,14 @@ async function renderActiveTab() {
 // 1. OVERVIEW
 // ------------------------------------------------------------------
 async function renderOverview(view) {
-  const data = await api(`/api/overview?game_mode=${encodeURIComponent(state.gameMode)}`);
+  const rankTier = state.overviewRankTier || "IMMORTAL";
+  const OV_RANK_META = {
+    IMMORTAL: { short: "Immortal", sectionTitle: "Immortal 7k+ Мета по 5 позициям", sub: "Immortal-меты", btn: "Обновить 7k+ мету" },
+    DIVINE: { short: "Divine", sectionTitle: "Divine Мета по 5 позициям", sub: "Divine-меты", btn: "Обновить Divine мету" },
+    OTHER: { short: "Все остальные", sectionTitle: "Мета по 5 позициям (Все остальные ранги)", sub: "меты (Herald–Ancient)", btn: "Обновить мету" },
+  };
+  const rm = OV_RANK_META[rankTier] || OV_RANK_META.IMMORTAL;
+  const data = await api(`/api/overview?game_mode=${encodeURIComponent(state.gameMode)}&rank_tier=${encodeURIComponent(rankTier)}`);
   const st = data.stack_stats || {};
   const lm = data.last_5stack;
   const ar = data.avg_rank;
@@ -332,7 +340,7 @@ async function renderOverview(view) {
                   ${h.build_items.map((bi) => `<img class="item-icon" src="${esc(bi.icon)}" title="${esc(bi.item_name)} (~${bi.avg_minute}м)" alt="" />`).join("")}
                 </div>` : ""}
             </div>
-          `).join("") : `<div class="muted-label">Нет данных — нажмите «Обновить 7k+ мету»</div>`}
+          `).join("") : `<div class="muted-label">Нет данных — нажмите «${esc(rm.btn)}»</div>`}
         </div>
       </div>`;
   }).join("");
@@ -341,10 +349,10 @@ async function renderOverview(view) {
     <div class="page-header">
       <div>
         <div class="section-title">Обзор команды и 7k+ меты</div>
-        <div class="muted-label">Актуальный срез Immortal-меты по 5 позициям · ${sc.is_refreshing ? `<span class="text-cyan fw-700">обновляем свежий срез...</span>` : `кэш ${esc(sc.updated_label || "—")} (авто-TTL ${sc.ttl_hours || 6}ч)`}</div>
+        <div class="muted-label">Актуальный срез ${esc(rm.sub)} по 5 позициям · ${sc.is_refreshing ? `<span class="text-cyan fw-700">обновляем свежий срез...</span>` : `кэш ${esc(sc.updated_label || "—")} (авто-TTL ${sc.ttl_hours || 6}ч)`}</div>
       </div>
       <div class="toolbar-row">
-        <button id="ov-sync-meta" class="btn btn-cyan">Обновить 7k+ мету</button>
+        <button id="ov-sync-meta" class="btn btn-cyan">${esc(rm.btn)}</button>
         <button id="ov-open-draft" class="btn btn-primary">Открыть Draft Simulator 9000</button>
       </div>
     </div>
@@ -388,18 +396,25 @@ async function renderOverview(view) {
       </div>
     </div>
 
-    <div class="page-header" style="margin-top:4px;">
-      <div class="section-title">Immortal 7k+ Мета по 5 позициям</div>
-      <div class="filter-field">
-        <label class="muted-label" for="ov-meta-sort">Сортировка:</label>
-        <select id="ov-meta-sort" class="select-input">
-          <option value="rating" ${state.sort.overviewMeta.key === "rating" ? "selected" : ""}>По рейтингу (тир)</option>
-          <option value="win_rate" ${state.sort.overviewMeta.key === "win_rate" ? "selected" : ""}>По винрейту ↓</option>
-          <option value="match_count" ${state.sort.overviewMeta.key === "match_count" ? "selected" : ""}>По матчам ↓</option>
-        </select>
+    <div class="page-header" style="margin-top:4px;gap:10px;flex-wrap:wrap;">
+      <div class="section-title">${esc(rm.sectionTitle)}</div>
+      <div class="toolbar-row" style="gap:10px;align-items:center;flex-wrap:wrap;">
+        <div class="pill-group" role="group" aria-label="Ранг меты">
+          <button type="button" class="pill-btn ${rankTier === "IMMORTAL" ? "active" : ""}" data-ov-rank="IMMORTAL">Immortal</button>
+          <button type="button" class="pill-btn ${rankTier === "DIVINE" ? "active" : ""}" data-ov-rank="DIVINE">Divine</button>
+          <button type="button" class="pill-btn ${rankTier === "OTHER" ? "active" : ""}" data-ov-rank="OTHER">Все остальные</button>
+        </div>
+        <div class="filter-field">
+          <label class="muted-label" for="ov-meta-sort">Сортировка:</label>
+          <select id="ov-meta-sort" class="select-input">
+            <option value="rating" ${state.sort.overviewMeta.key === "rating" ? "selected" : ""}>По рейтингу (тир)</option>
+            <option value="win_rate" ${state.sort.overviewMeta.key === "win_rate" ? "selected" : ""}>По винрейту ↓</option>
+            <option value="match_count" ${state.sort.overviewMeta.key === "match_count" ? "selected" : ""}>По матчам ↓</option>
+          </select>
+        </div>
       </div>
     </div>
-    <div class="grid-5">${roleCols}</div>
+    <div id="ov-role-meta-grid" class="grid-5">${roleCols}</div>
 
     <div class="card">
       <div class="page-header" style="margin-bottom:10px;">
@@ -426,6 +441,17 @@ async function renderOverview(view) {
     state.sort.overviewMeta = { key: e.target.value, dir: "desc" };
     renderOverview(view);
   });
+  view.querySelectorAll("[data-ov-rank]").forEach((b) => {
+    b.addEventListener("click", async () => {
+      const nextTier = b.dataset.ovRank;
+      if (!nextTier || nextTier === state.overviewRankTier) return;
+      state.overviewRankTier = nextTier;
+      view.querySelectorAll("[data-ov-rank]").forEach((btn) => btn.classList.toggle("active", btn === b));
+      const grid = view.querySelector("#ov-role-meta-grid");
+      if (grid) { grid.style.opacity = "0.55"; grid.style.pointerEvents = "none"; }
+      await renderOverview(view);
+    });
+  });
   view.querySelector("#ov-manage-roster")?.addEventListener("click", () => openRosterModal());
   view.querySelector("#ov-stack-wr-card")?.addEventListener("click", () => {
     state.matchesSubview = "analytics";
@@ -439,7 +465,7 @@ async function renderOverview(view) {
   view.querySelector("#ov-sync-meta")?.addEventListener("click", async (e) => {
     e.target.disabled = true;
     try {
-      const rep = await api(`/api/sync/overview-meta?game_mode=${encodeURIComponent(state.gameMode)}`, { method: "POST" });
+      const rep = await api(`/api/sync/overview-meta?game_mode=${encodeURIComponent(state.gameMode)}&rank_tier=${encodeURIComponent(state.overviewRankTier)}`, { method: "POST" });
       toast(rep.message, rep.ok ? "ok" : "err");
       await renderOverview(view);
     } catch (err) { toast(err.message, "err"); }

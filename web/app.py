@@ -261,6 +261,7 @@ def create_app(
         game_mode: str = "ALL_PICK_RANKED",
         bracket: str = "ALL",
         position: str = "ALL",
+        rank_tier: str = "IMMORTAL",
     ) -> dict[str, Any]:
         """
         Проверяет TTL (6ч) локального среза меты при переходе на вкладку:
@@ -273,11 +274,15 @@ def create_app(
         except Exception:
             pass
 
-        meta_key = f"last_sync_overview_meta_{game_mode}" if kind == "overview" else "last_sync_meta"
+        tier_key = (rank_tier or "IMMORTAL").strip().upper()
+        if tier_key not in ("IMMORTAL", "DIVINE", "OTHER"):
+            tier_key = "IMMORTAL"
+        storage_key = game_mode if tier_key == "IMMORTAL" else f"{game_mode}::{tier_key}"
+        meta_key = f"last_sync_overview_meta_{storage_key}" if kind == "overview" else "last_sync_meta"
         last_iso = db.get_meta(meta_key, "")
         age_sec = _iso_age_seconds(last_iso)
         is_stale = (age_sec is None) or (age_sec >= SLICE_META_TTL_SEC)
-        refresh_key = f"{kind}:{game_mode}:{bracket}:{position}"
+        refresh_key = f"{kind}:{storage_key}:{bracket}:{position}"
         is_refreshing = False
 
         if is_stale and get_stratz_token() and db.get_heroes():
@@ -293,7 +298,9 @@ def create_app(
                     def _bg_slice() -> None:
                         try:
                             if kind == "overview":
-                                sync_service.sync_overview_role_meta(game_mode=game_mode, top_builds_per_role=3)
+                                sync_service.sync_overview_role_meta(
+                                    game_mode=game_mode, top_builds_per_role=5, rank_tier=tier_key
+                                )
                             else:
                                 sync_service.sync_meta(
                                     game_mode=game_mode, bracket_id=bracket, position_id=position
@@ -490,10 +497,26 @@ def create_app(
     # 1. Overview Dashboard
     # ------------------------------------------------------------------
     @app.get("/api/overview")
-    def api_overview(game_mode: str = "ALL_PICK_RANKED") -> dict[str, Any]:
+    def api_overview(game_mode: str = "ALL_PICK_RANKED", rank_tier: str = "IMMORTAL") -> dict[str, Any]:
         patch = db.get_latest_patch()
         eff_mode = game_mode or "ALL_PICK_RANKED"
-        slice_cache = _check_or_refresh_slice("overview", game_mode=eff_mode)
+        eff_tier = (rank_tier or "IMMORTAL").strip().upper()
+        if eff_tier not in ("IMMORTAL", "DIVINE", "OTHER"):
+            eff_tier = "IMMORTAL"
+        storage_key = eff_mode if eff_tier == "IMMORTAL" else f"{eff_mode}::{eff_tier}"
+
+        # Если срез для Divine / Все остальные ещё ни разу не загружался — тихо загружаем сразу за 2 запроса (кэш 6ч)
+        role_meta_raw = db.get_overview_role_meta(game_mode=storage_key, limit_per_role=8)
+        if not any(role_meta_raw.values()) and eff_tier != "IMMORTAL" and get_stratz_token() and db.get_heroes():
+            try:
+                sync_service.sync_overview_role_meta(
+                    game_mode=eff_mode, top_builds_per_role=5, rank_tier=eff_tier
+                )
+                role_meta_raw = db.get_overview_role_meta(game_mode=storage_key, limit_per_role=8)
+            except Exception:
+                pass
+
+        slice_cache = _check_or_refresh_slice("overview", game_mode=eff_mode, rank_tier=eff_tier)
         all_matches = db.get_team_matches(game_mode=eff_mode, limit=500)
         five_stack = [m for m in all_matches if len(m.players) >= 5]
         small_party = [m for m in all_matches if 2 <= len(m.players) <= 4]
@@ -566,9 +589,9 @@ def create_app(
         form_all = _form_slice(all_modes_party)
         recent_default = form_ranked if form_ranked["recent_matches"] > 0 else form_all
 
-        role_meta_raw = db.get_overview_role_meta(game_mode=game_mode, limit_per_role=8)
-        if not any(role_meta_raw.values()) and game_mode != "ALL_PICK_RANKED":
-            role_meta_raw = db.get_overview_role_meta(game_mode="ALL_PICK_RANKED", limit_per_role=8)
+        if not any(role_meta_raw.values()) and eff_mode != "ALL_PICK_RANKED":
+            fallback_key = "ALL_PICK_RANKED" if eff_tier == "IMMORTAL" else f"ALL_PICK_RANKED::{eff_tier}"
+            role_meta_raw = db.get_overview_role_meta(game_mode=fallback_key, limit_per_role=8)
 
         role_meta_out: dict[str, list[dict[str, Any]]] = {}
         for pos_id, entries in role_meta_raw.items():
@@ -595,6 +618,7 @@ def create_app(
 
         return {
             "game_mode": game_mode,
+            "rank_tier": eff_tier,
             "slice_cache": slice_cache,
             "patch": {
                 "version": patch.version if patch else "—",
@@ -1679,9 +1703,15 @@ def create_app(
         return dataclasses.asdict(rep)
 
     @app.post("/api/sync/overview-meta")
-    def api_sync_overview_meta(request: Request, game_mode: str = "ALL_PICK_RANKED") -> dict[str, Any]:
+    def api_sync_overview_meta(
+        request: Request,
+        game_mode: str = "ALL_PICK_RANKED",
+        rank_tier: str = "IMMORTAL",
+    ) -> dict[str, Any]:
         _require_admin(request)
-        rep = sync_service.sync_overview_role_meta(game_mode=game_mode, top_builds_per_role=5)
+        rep = sync_service.sync_overview_role_meta(
+            game_mode=game_mode, top_builds_per_role=5, rank_tier=rank_tier
+        )
         return dataclasses.asdict(rep)
 
     @app.post("/api/sync/matchups")
