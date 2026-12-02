@@ -210,7 +210,7 @@ async function renderActiveTab() {
 // ------------------------------------------------------------------
 async function renderOverview(view) {
   const data = await api(`/api/overview?game_mode=${encodeURIComponent(state.gameMode)}`);
-  const mvp = data.mvp;
+  const st = data.stack_stats || {};
   const lm = data.last_5stack;
   const ar = data.avg_rank;
   const form = data.team_form;
@@ -265,10 +265,10 @@ async function renderOverview(view) {
         <div class="kpi-value">${esc(data.patch.version)}</div>
         <div class="kpi-sub">Героев в базе: ${data.patch.heroes_count}</div>
       </div>
-      <div class="card">
-        <div class="kpi-title">MVP последних игр</div>
-        <div class="kpi-value text-gold">${mvp ? `${esc(mvp.player_name)} · ${mvp.avg_imp >= 0 ? "+" : ""}${mvp.avg_imp}` : "—"}</div>
-        <div class="kpi-sub">${mvp ? `WR ${mvp.win_rate.toFixed(0)}% · KP ${mvp.avg_kp_pct.toFixed(0)}% · ${mvp.matches} игр (${mvp.sample_tag})` : "Загрузите матчи"}</div>
+      <div class="card" style="cursor:pointer;" id="ov-stack-wr-card" title="Открыть командную аналитику и ошибки">
+        <div class="kpi-title">Винрейт 5-стака</div>
+        <div class="kpi-value" style="color:${st.five_matches ? wrColor(st.five_wr).txt : "var(--text-strong)"}">${st.five_matches ? `${st.five_wr.toFixed(1)}% WR` : (st.total_matches ? `${st.total_wr.toFixed(1)}% WR` : "—")}</div>
+        <div class="kpi-sub">${st.five_matches ? `${st.five_wins}В – ${st.five_losses}П (${st.five_matches} игр)${st.party_matches ? ` · Пати 2–4: ${st.party_wr.toFixed(0)}%` : ""}` : (st.total_matches ? `Всего матчей в БД: ${st.total_matches}` : "Загрузите матчи команды")}</div>
       </div>
       <div class="card" style="cursor:pointer;" id="ov-last-match-card">
         <div class="kpi-title">Последний матч 5-стака</div>
@@ -312,6 +312,11 @@ async function renderOverview(view) {
 
   view.querySelector("#ov-open-draft")?.addEventListener("click", () => switchTab("draft"));
   view.querySelector("#ov-manage-roster")?.addEventListener("click", () => openRosterModal());
+  view.querySelector("#ov-stack-wr-card")?.addEventListener("click", () => {
+    state.matchesSubview = "analytics";
+    if (st.five_matches) state.matchesScope = "STACK5";
+    switchTab("matches");
+  });
   view.querySelector("#ov-last-match-card")?.addEventListener("click", () => {
     if (lm) { state.matchesSelectedId = lm.match_id; state.matchesSubview = "list"; switchTab("matches"); }
   });

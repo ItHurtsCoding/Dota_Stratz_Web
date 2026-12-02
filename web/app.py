@@ -265,20 +265,25 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         patch = db.get_latest_patch()
         all_matches = db.get_team_matches(limit=500)
         five_stack = [m for m in all_matches if len(m.players) >= 5]
+        small_party = [m for m in all_matches if 2 <= len(m.players) <= 4]
 
-        mvp_sample = five_stack[:10] if len(five_stack) >= 3 else all_matches[:10]
-        mvp_profiles = compute_team_error_analytics(mvp_sample).player_profiles if mvp_sample else []
-        mvp_info = None
-        if mvp_profiles:
-            best = max(mvp_profiles, key=lambda p: (p.avg_imp, p.win_rate, p.avg_kp_pct))
-            mvp_info = {
-                "player_name": best.player_name,
-                "avg_imp": best.avg_imp,
-                "win_rate": best.win_rate,
-                "avg_kp_pct": best.avg_kp_pct,
-                "matches": best.matches,
-                "sample_tag": "5-стак" if len(five_stack) >= 3 else "последних игр",
-            }
+        five_wins = sum(1 for m in five_stack if m.is_victory)
+        five_wr = round(five_wins / len(five_stack) * 100.0, 1) if five_stack else 0.0
+        party_wins = sum(1 for m in small_party if m.is_victory)
+        party_wr = round(party_wins / len(small_party) * 100.0, 1) if small_party else 0.0
+        all_wins = sum(1 for m in all_matches if m.is_victory)
+        all_wr = round(all_wins / len(all_matches) * 100.0, 1) if all_matches else 0.0
+
+        stack_stats = {
+            "five_matches": len(five_stack),
+            "five_wins": five_wins,
+            "five_losses": len(five_stack) - five_wins,
+            "five_wr": five_wr,
+            "party_matches": len(small_party),
+            "party_wr": party_wr,
+            "total_matches": len(all_matches),
+            "total_wr": all_wr,
+        }
 
         last_5stack = None
         if five_stack:
@@ -346,7 +351,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                 "release_timestamp": patch.release_timestamp if patch else 0,
                 "heroes_count": len(db.get_heroes()),
             },
-            "mvp": mvp_info,
+            "stack_stats": stack_stats,
             "last_5stack": last_5stack,
             "avg_rank": {"medal": avg_medal, "mmr": avg_mmr, "spread": spread},
             "team_form": {
