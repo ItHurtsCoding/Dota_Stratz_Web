@@ -6,9 +6,17 @@ from dataclasses import dataclass, field
 from src.database.db import DatabaseManager
 from src.models.domain import Hero, PlayerHeroStat
 from src.services.hero_profiles import (
+    BKB_PIERCE_CONTROL_IDS,
+    GREEDY_CORE_HERO_IDS,
+    INITIATOR_HERO_IDS,
+    MAGIC_BURST_HERO_IDS,
     MINUS_ARMOR_ROSHAN_IDS,
+    PHYSICAL_DPS_HERO_IDS,
+    RANGED_HERO_IDS,
     STAGE_SLOT_WEIGHTS,
     STAGE_SPECS,
+    SUSTAIN_HEAL_HERO_IDS,
+    WAVE_CLEAR_HERO_IDS,
     get_hero_push_tier,
     get_hero_roshan_tier,
     get_hero_stage_curve,
@@ -744,10 +752,127 @@ def evaluate_team_draft(
     else:
         stage_summary = ""
 
-    # 6. Формируем человекочитаемые плюсы/минусы (приоритет: Позиции -> Личный пул -> Синергия -> Мета)
+    # 6. Формируем расширенные человекочитаемые выводы (пул, мета, роли, BKB-контроль, урон, инициация, сустейн, отпуш, темп, синергии)
     if signature_hits:
         pros.insert(0, "Высокий опыт на героях: " + "; ".join(signature_hits[:3]) + ".")
-    if role_fit_score >= 82 and terrible_role_count == 0:
+
+    if len(strong_meta_heroes) >= 2 or (meta_score >= 66 and strong_meta_heroes):
+        pros.append(
+            f"Сильный мета-пик ({meta_score}/100): "
+            + ", ".join(strong_meta_heroes[:4])
+            + " стабильно держат высокий винрейт в текущем патче."
+        )
+    elif len(weak_meta_heroes) >= 2 or (meta_score < 48 and weak_meta_heroes):
+        warnings.append(
+            f"Просадка по текущей мете ({meta_score}/100): "
+            + ", ".join(weak_meta_heroes[:3])
+            + " сейчас имеют низкий винрейт — потребуется сильное исполнение."
+        )
+
+    # Инициация и фронтлайн
+    init_names = [s.hero.label for s in slots if s.hero.hero_id in INITIATOR_HERO_IDS]
+    front_names = [s.hero.label for s in slots if s.hero.hero_id in FRONTLINE_HERO_IDS]
+    if init_names and front_names:
+        combo_init = list(dict.fromkeys(init_names + front_names))[:3]
+        pros.append(
+            f"Надёжная инициация и фронтлайн ({', '.join(combo_init)}) — есть кому открывать драку и принимать первый фокус."
+        )
+    elif n_front >= 1 and not init_names and len(slots) >= 4:
+        warnings.append(
+            "Нет чистого инициатора с быстрым входом — команде может быть тяжело начинать драки без Blink Dagger и смоков."
+        )
+
+    # Контроль сквозь BKB (Debuff Immunity)
+    bkb_pierce_names = [s.hero.label for s in slots if s.hero.hero_id in BKB_PIERCE_CONTROL_IDS]
+    if bkb_pierce_names:
+        pros.append(
+            f"Есть контроль сквозь BKB ({', '.join(bkb_pierce_names[:3])}) — можно останавливать вражеских коров даже под БКБ."
+        )
+    elif len(slots) >= 4:
+        warnings.append(
+            "Нет контроля сквозь BKB — вражеские коры под БКБ смогут свободно драться (нужны сейв, кайт или выманивание БКБ)."
+        )
+
+    # Баланс типов урона (физический / магический)
+    phys_names = [s.hero.label for s in slots if s.hero.hero_id in PHYSICAL_DPS_HERO_IDS]
+    magic_names = [s.hero.label for s in slots if s.hero.hero_id in MAGIC_BURST_HERO_IDS]
+    if len(phys_names) >= 1 and len(magic_names) >= 2 or (len(phys_names) >= 2 and len(magic_names) >= 1):
+        pros.append(
+            f"Сбалансированный урон (физ: {', '.join(phys_names[:2])} · маг: {', '.join(magic_names[:2])}) — "
+            "врагам придётся тратиться и на броню, и на маг-резист/BKB."
+        )
+    elif len(slots) >= 4 and len(phys_names) == 0:
+        cons.append(
+            "Почти весь урон магический — вражеские BKB и Pipe сильно обесценят драфт после 20-й минуты."
+        )
+    elif len(slots) >= 4 and len(magic_names) == 0:
+        warnings.append(
+            "Драфт завязан почти только на физический урон — сопернику выгодно собирать броню, Crimson Guard и Ghost Scepter."
+        )
+
+    # Баланс дальности атаки (Melee vs Ranged; Troll Warlord [95] гибрид, не штрафуем как чистого melee)
+    n_ranged = sum(1 for s in slots if s.hero.hero_id in RANGED_HERO_IDS)
+    n_pure_melee = sum(1 for s in slots if s.hero.hero_id not in RANGED_HERO_IDS and s.hero.hero_id != 95)
+    if len(slots) >= 5 and n_pure_melee >= 4:
+        warnings.append(
+            f"Перевес героев ближнего боя ({n_pure_melee} melee) — уязвимость к AOE-прокастам и кайтингу при заходе на хайграунд."
+        )
+    elif len(slots) >= 5 and n_ranged >= 4 and n_front == 0:
+        warnings.append(
+            f"Хрупкий драфт дальнего боя ({n_ranged} ranged без плотного фронтлайна) — тяжело принимать прыжки в заднюю линию."
+        )
+
+    # Отпуш линий и защита хайграунда (Wave Clear)
+    wave_clear_names = [s.hero.label for s in slots if s.hero.hero_id in WAVE_CLEAR_HERO_IDS]
+    if len(wave_clear_names) >= 2:
+        pros.append(
+            f"Уверенный отпуш линий и защита хайграунда ({', '.join(wave_clear_names[:3])}) — врагам будет сложно быстро сломать базу."
+        )
+    elif len(slots) >= 4 and len(wave_clear_names) == 0:
+        warnings.append(
+            "Слабый отпуш пачек крипов — при отставании будет тяжело сдерживать пуш и защищать хайграунд."
+        )
+
+    # Сустейн / лечение / сейв в затяжных драках
+    sustain_names = [s.hero.label for s in slots if s.hero.hero_id in SUSTAIN_HEAL_HERO_IDS]
+    if sustain_names:
+        pros.append(
+            f"Хороший сустейн и выживаемость ({', '.join(sustain_names[:3])}) — команда дольше живёт в затяжных файтах и быстрее восстанавливается."
+        )
+
+    # Жадность и распределение фарма среди 3 коров (POS 1–3)
+    core_slots = [s for s in slots if s.slot in (1, 2, 3)]
+    greedy_cores = [s.hero.label for s in core_slots if s.hero.hero_id in GREEDY_CORE_HERO_IDS]
+    if len(greedy_cores) >= 3:
+        warnings.append(
+            f"Жадный пик коров ({', '.join(greedy_cores)}) — всем троим нужно много фарма, на карте может не хватить пространства до 20-й минуты."
+        )
+    elif len(core_slots) >= 3 and len(greedy_cores) <= 1 and stage_stats:
+        early_mid_avg = (stage_stats[1].score + stage_stats[2].score) / 2.0
+        if early_mid_avg >= 72.0:
+            pros.append(
+                "Грамотное распределение фарма — активные мидер и оффлейнер создают темп и пространство под керри."
+            )
+
+    # Окно победы и темп игры по 5 стадиям
+    if stage_stats and len(stage_stats) >= 5:
+        lan_sc, ear_sc, mid_sc, lat_sc, end_sc = [st.score for st in stage_stats[:5]]
+        max_em = max(ear_sc, mid_sc)
+        min_le = min(lat_sc, end_sc)
+        if lat_sc >= 75 and lan_sc >= 64:
+            pros.append(
+                f"Сильный лейт-потенциал (Late {lat_sc}/100 · End {end_sc}/100) — комфортно играть от фарма и скейла в позднюю стадию."
+            )
+        elif max_em >= 74 and (max_em - min_le) >= 9:
+            warnings.append(
+                f"Темповый драфт (пик в Early/Mid {max_em}/100, спад к лейту {min_le}/100): важно забирать Рошана и вышки до 35-й минуты."
+            )
+        elif min(st.score for st in stage_stats) >= 66 and (max(st.score for st in stage_stats) - min(st.score for st in stage_stats)) < 12:
+            pros.append(
+                "Ровный темп на всех 5 стадиях игры (от линий до лейта без просадок) — гибкий пик под любой сценарий."
+            )
+
+    if role_fit_score >= 76 and terrible_role_count == 0 and len(slots) >= 5:
         pros.append("Все 5 героев стоят на своих профильных позициях — нет просадок по ролям.")
 
     our_synergies = [
@@ -759,10 +884,14 @@ def evaluate_team_draft(
         for a, b, val in sorted([x for x in pair_synergies if x[2] <= -1.5], key=lambda x: x[2])[:4]
     ]
     if pair_synergies:
-        best_pairs = sorted([x for x in pair_synergies if x[2] > 3.5], key=lambda x: x[2], reverse=True)[:3]
+        best_pairs = sorted([x for x in pair_synergies if x[2] >= 2.0], key=lambda x: x[2], reverse=True)[:3]
         if best_pairs:
             p_txt = ", ".join(f"{a} + {b} ({val:+.1f}%)" for a, b, val in best_pairs)
-            pros.append(f"Сильная синергия связок (>3.5%): {p_txt}.")
+            pros.append(f"Сильные парные связки STRATZ: {p_txt}.")
+        bad_pairs = sorted([x for x in pair_synergies if x[2] <= -2.0], key=lambda x: x[2])[:2]
+        if bad_pairs:
+            bp_txt = ", ".join(f"{a} + {b} ({val:+.1f}%)" for a, b, val in bad_pairs)
+            warnings.append(f"Заметная антисинергия внутри драфта: {bp_txt} — герои частично мешают друг другу.")
 
     # Самые жёсткие проблемы поднимаем в самый верх списка рисков
     top_risks: list[str] = []
@@ -1318,6 +1447,12 @@ def evaluate_team_draft(
             good_against_enemy=good_against_enemy,
             bad_against_enemy=bad_against_enemy,
         )
+        if mu_sc >= 62:
+            extra_mu = f" ({', '.join(best_mu[:2])})" if best_mu else ""
+            pros.append(f"Выгодный матчап против пика врага ({mu_sc}/100 · {e_verdict}){extra_mu}.")
+        elif mu_sc <= 44:
+            extra_mu = f" ({', '.join(worst_mu[:2])})" if worst_mu else ""
+            cons.append(f"Сложный матчап против пика врага ({mu_sc}/100 · {e_verdict}){extra_mu}.")
 
     # 7. Итоговый взвешенный балл (асимметричная модель ролей + повышенный вес меты!):
     #    32% личный опыт + 28% сила в текущей мете + 28% синергия/баланс + 12% соответствие позициям.

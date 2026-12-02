@@ -43,6 +43,7 @@ const state = {
   draftRandomMode: "best_mixed",
   draftRecSlot: 0,
   draftRecData: null,
+  draftRecWizard: false,
   draftSearch: "",
   draftSearchTarget: "", // "" (auto) | "ally:1".."ally:5" | "enemy:0".."enemy:4"
   // Universal Sorting State across all tables & grids
@@ -2449,8 +2450,9 @@ async function renderDraft(view) {
         const hid = Number(state.draftAllies[slot] || 0);
         const h = state.heroesById.get(hid);
         const sp = perHeroBySlot.get(slot);
+        const isRecActive = !!(state.draftRecData && state.draftRecSlot === slot);
         return `
-          <div class="draft-slot" style="--role-accent:${r.accent};">
+          <div class="draft-slot" style="--role-accent:${r.accent};${isRecActive ? "border-color:#f0b429;box-shadow:0 0 0 1px rgba(240,180,41,0.55);" : ""}">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
               <div style="min-width:0;flex:1;">
                 <div style="font-size:11px;font-weight:800;color:${r.accent};letter-spacing:0.3px;">POS ${slot} · ${r.name}</div>
@@ -2538,33 +2540,51 @@ async function renderDraft(view) {
     </div>
 
     <!-- Recommendations Panel -->
-    ${state.draftRecData ? `
-      <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-        <div class="page-header">
-          <div>
+    ${state.draftRecData ? (() => {
+      const wiz = !!state.draftRecWizard;
+      const curSlot = Number(state.draftRecSlot || 1);
+      const nextSlot = curSlot < 5 ? curSlot + 1 : 0;
+      const curHeroInSlot = Number(state.draftAllies[curSlot] || 0);
+      return `
+      <div id="d-rec-panel" class="card" style="display:flex;flex-direction:column;gap:10px;${wiz ? "border-color:rgba(240,180,41,0.55);" : ""}">
+        <div class="page-header" style="gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            ${wiz ? `<span class="badge" style="background:#332810;color:#f0b429;border:1px solid rgba(240,180,41,0.45);padding:3px 9px;font-weight:800;">Шаг ${curSlot} из 5</span>` : ""}
             <span class="section-title">Рекомендации на ${esc(state.draftRecData.target_role_name)} (${esc(state.draftRecData.player_name)})</span>
-            <div class="pill-group" style="margin-left:12px;">
-              ${[1, 2, 3, 4, 5].map((s) => `<button class="pill-btn ${state.draftRecSlot === s ? "active" : ""}" data-rec-slot="${s}">${ROLE_META[s].name}</button>`).join("")}
+            <div class="pill-group">
+              ${[1, 2, 3, 4, 5].map((s) => `<button type="button" class="pill-btn ${curSlot === s ? "active" : ""}" data-rec-tab="${s}">${ROLE_META[s].name}</button>`).join("")}
             </div>
           </div>
-          <button id="d-close-rec" class="btn btn-ghost btn-sm">Скрыть</button>
+          <div class="toolbar-row" style="gap:6px;">
+            ${wiz && nextSlot ? `<button type="button" id="d-skip-rec" class="btn btn-sm">Пропустить → ${ROLE_META[nextSlot].name}</button>` : ""}
+            <button type="button" id="d-close-rec" class="btn btn-ghost btn-sm">Скрыть</button>
+          </div>
         </div>
         <div class="grid-5">
-          ${(state.draftRecData.recommendations || []).map((rec) => `
-            <div class="chip" style="display:flex;flex-direction:column;gap:6px;">
+          ${(state.draftRecData.recommendations || []).map((rec) => {
+            const isCurrent = curHeroInSlot === Number(rec.hero_id);
+            const btnLabel = wiz
+              ? (nextSlot ? `Выбрать → ${ROLE_META[nextSlot].name}` : "Выбрать и завершить")
+              : `Выбрать на ${state.draftRecData.target_role_name}`;
+            return `
+            <div class="chip" style="display:flex;flex-direction:column;gap:6px;${isCurrent ? "border-color:rgba(88,196,220,0.65);" : ""}">
               <div class="hero-cell">
                 <img class="hero-icon" src="${esc(rec.hero_icon)}" alt="" />
-                <div>
-                  <div class="fw-700">${esc(rec.hero_name)}</div>
+                <div style="min-width:0;flex:1;">
+                  <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                    <span class="fw-700">${esc(rec.hero_name)}</span>
+                    ${isCurrent ? `<span class="badge" style="background:#142d3b;color:#58c4dc;font-size:9.5px;padding:1px 5px;">Сейчас</span>` : ""}
+                  </div>
                   <div class="text-green fw-700" style="font-size:11px;">Рейтинг ${rec.total_score}/100</div>
                 </div>
               </div>
               <div class="muted-label" style="font-size:11px;">${rec.reasons?.slice(0, 2).map(esc).join(" · ") || "Подходит команде"}</div>
-              <button class="btn btn-sm btn-cyan" data-apply-rec="${state.draftRecSlot}:${rec.hero_id}" style="margin-top:auto;">Выбрать на ${esc(state.draftRecData.target_role_name)}</button>
-            </div>
-          `).join("")}
+              <button type="button" class="btn btn-sm ${wiz ? "btn-gold" : "btn-cyan"}" data-apply-rec="${curSlot}:${rec.hero_id}" style="margin-top:auto;">${esc(btnLabel)}</button>
+            </div>`;
+          }).join("")}
         </div>
-      </div>` : ""}
+      </div>`;
+    })() : ""}
 
     <!-- Vs Matchup Card (Positional Lanes + Enemy Synergies/Antisynergies + Good vs Bad) -->
     ${ev?.enemy_comparison ? (() => {
@@ -2889,6 +2909,7 @@ async function renderDraft(view) {
   view.querySelector("#d-clear").addEventListener("click", () => {
     state.draftAllies = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
     state.draftRecData = null;
+    state.draftRecWizard = false;
     renderDraft(view);
   });
   view.querySelector("#d-clear-enemies").addEventListener("click", () => { state.draftEnemies = [0, 0, 0, 0, 0]; renderDraft(view); });
@@ -2930,26 +2951,56 @@ async function renderDraft(view) {
     });
   });
 
-  const loadRec = async (slot) => {
+  const loadRec = async (slot, scrollToPanel = false) => {
     state.draftRecSlot = slot;
     state.draftRecData = await api("/api/draft/recommend", {
       method: "POST",
       body: JSON.stringify({ game_mode: state.gameMode, target_slot: slot, ally_slots: state.draftAllies, enemy_hero_ids: state.draftEnemies }),
     });
-    renderDraft(view);
+    await renderDraft(view);
+    if (scrollToPanel) {
+      view.querySelector("#d-rec-panel")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
   };
   view.querySelector("#d-recommend-btn").addEventListener("click", () => {
-    const empty = [1, 2, 3, 4, 5].find((s) => !state.draftAllies[s]) || 1;
-    loadRec(empty);
+    state.draftRecWizard = true;
+    const startSlot = [1, 2, 3, 4, 5].find((s) => !state.draftAllies[s]) || 1;
+    loadRec(startSlot, true);
   });
-  view.querySelectorAll("[data-rec-slot]").forEach((b) => b.addEventListener("click", () => loadRec(Number(b.dataset.recSlot))));
-  view.querySelector("#d-close-rec")?.addEventListener("click", () => { state.draftRecData = null; renderDraft(view); });
-  view.querySelectorAll("[data-apply-rec]").forEach((b) => {
+  view.querySelectorAll("[data-rec-slot]").forEach((b) => {
     b.addEventListener("click", () => {
+      state.draftRecWizard = false;
+      loadRec(Number(b.dataset.recSlot), true);
+    });
+  });
+  view.querySelectorAll("[data-rec-tab]").forEach((b) => {
+    b.addEventListener("click", () => loadRec(Number(b.dataset.recTab), false));
+  });
+  view.querySelector("#d-skip-rec")?.addEventListener("click", () => {
+    if (state.draftRecSlot < 5) loadRec(state.draftRecSlot + 1, false);
+  });
+  view.querySelector("#d-close-rec")?.addEventListener("click", () => {
+    state.draftRecWizard = false;
+    state.draftRecData = null;
+    renderDraft(view);
+  });
+  view.querySelectorAll("[data-apply-rec]").forEach((b) => {
+    b.addEventListener("click", async () => {
       const [sl, hid] = b.dataset.applyRec.split(":").map(Number);
       state.draftAllies[sl] = hid;
-      state.draftRecData = null;
-      renderDraft(view);
+      if (state.draftRecWizard) {
+        if (sl < 5) {
+          await loadRec(sl + 1, false);
+        } else {
+          state.draftRecWizard = false;
+          state.draftRecData = null;
+          toast("Пошаговый подбор завершён (Carry → Hard Support)!");
+          await renderDraft(view);
+        }
+      } else {
+        state.draftRecData = null;
+        await renderDraft(view);
+      }
     });
   });
   view.querySelector("#d-sync-matchups").addEventListener("click", async (e) => {

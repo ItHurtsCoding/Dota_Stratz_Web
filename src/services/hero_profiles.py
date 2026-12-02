@@ -348,3 +348,79 @@ DEFAULT_STAGE_CURVE: tuple[int, int, int, int, int] = (65, 68, 72, 70, 68)
 def get_hero_stage_curve(hero_id: int) -> tuple[int, int, int, int, int]:
     """Возвращает 5-стадийную кривую силы героя (Laning, Early, Mid, Late, End)."""
     return HERO_STAGE_CURVES.get(hero_id, DEFAULT_STAGE_CURVE)
+
+
+# ---------------------------------------------------------------------------
+# Тактические профили героев для расширенных выводов Draft Simulator (0 API)
+# ---------------------------------------------------------------------------
+
+# Герои дальнего боя (остальные, кроме гибридного Troll Warlord [95], считаются melee)
+RANGED_HERO_IDS: set[int] = {
+    3, 5, 6, 9, 10, 11, 13, 15, 17, 20, 21, 22, 25, 26, 27, 30, 31, 33, 34, 35,
+    36, 37, 39, 40, 43, 45, 46, 47, 48, 50, 52, 53, 56, 58, 59, 63, 64, 65, 66,
+    68, 72, 74, 75, 76, 79, 80, 86, 87, 90, 91, 92, 94, 101, 105, 110, 111, 112,
+    113, 119, 121, 123, 128, 131, 138,
+}
+
+# Герои с высоким/стабильным физическим (правый клик) уроном
+PHYSICAL_DPS_HERO_IDS: set[int] = {
+    1, 4, 6, 8, 10, 11, 12, 15, 18, 19, 21, 28, 32, 35, 38, 41, 42, 44, 46, 48,
+    49, 53, 54, 56, 59, 60, 61, 63, 67, 70, 72, 73, 77, 80, 81, 82, 89, 92, 93,
+    94, 95, 99, 104, 109, 113, 114, 135, 136, 138, 145,
+}
+
+# Герои с выраженным магическим / прокастовым / чистым спелл-уроном
+MAGIC_BURST_HERO_IDS: set[int] = {
+    5, 7, 11, 13, 16, 17, 19, 22, 23, 25, 26, 27, 30, 31, 33, 34, 36, 37, 39,
+    40, 43, 45, 47, 52, 55, 64, 65, 68, 74, 76, 86, 87, 88, 90, 98, 101, 105,
+    106, 110, 119, 121, 123, 126, 128, 137, 138,
+}
+
+# Контроль, пробивающий BKB / Debuff Immunity
+BKB_PIERCE_CONTROL_IDS: set[int] = {
+    2,    # Axe (Berserker's Call)
+    3,    # Bane (Fiend's Grip)
+    4,    # Bloodseeker (Rupture)
+    14,   # Pudge (Dismember)
+    20,   # Vengeful Spirit (Nether Swap)
+    33,   # Enigma (Black Hole)
+    37,   # Warlock (Chaotic Offering)
+    38,   # Beastmaster (Primal Roar)
+    41,   # Faceless Void (Chronosphere)
+    51,   # Clockwerk (Hookshot)
+    65,   # Batrider (Flaming Lasso)
+    69,   # Doom (Doom)
+    71,   # Spirit Breaker (Charge / Nether Strike)
+    79,   # Shadow Demon (Demonic Purge)
+    83,   # Treant Protector (Overgrowth)
+    89,   # Naga Siren (Ensnare / Song setup)
+    97,   # Magnus (Reverse Polarity)
+    100,  # Tusk (Walrus Punch)
+    104,  # Legion Commander (Duel)
+    112,  # Winter Wyvern (Winter's Curse)
+    137,  # Primal Beast (Pulverize)
+}
+
+# Надёжные инициаторы / открытие тимфайта
+INITIATOR_HERO_IDS: set[int] = {
+    2, 7, 13, 16, 17, 19, 28, 29, 33, 38, 41, 51, 55, 60, 65, 71, 78, 88, 96,
+    97, 100, 104, 106, 107, 120, 126, 129, 135, 136, 137,
+}
+
+# Отпуш линий и защита хайграунда (Wave Clear)
+WAVE_CLEAR_HERO_IDS: set[int] = {
+    2, 5, 7, 11, 13, 16, 17, 18, 19, 22, 23, 25, 31, 34, 39, 43, 45, 48, 49,
+    52, 55, 64, 72, 74, 90, 94, 97, 98, 105, 106, 108, 112, 120, 121, 128, 129,
+    135, 137, 138,
+}
+
+# Лечение, сустейн и сейв от бёрста
+SUSTAIN_HEAL_HERO_IDS: set[int] = {
+    30, 36, 37, 45, 50, 57, 58, 66, 79, 83, 85, 91, 102, 110, 111, 112, 131, 135,
+}
+
+# Жадные коры (нужно много фарма и пространства в первые 20 минут)
+GREEDY_CORE_HERO_IDS: set[int] = {
+    1, 6, 10, 11, 12, 34, 35, 41, 42, 44, 48, 53, 67, 73, 74, 80, 82, 89, 94,
+    109, 113,
+}
