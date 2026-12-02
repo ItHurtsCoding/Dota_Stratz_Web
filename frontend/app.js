@@ -2088,7 +2088,7 @@ async function renderMatches(view) {
       <div class="filter-field">
         <label class="muted-label" for="m-limit-sel">Выборка:</label>
         <select id="m-limit-sel" class="select-input">
-          ${[[2000, "Все в БД"], [30, "Последние 30"], [50, "Последние 50"], [100, "Последние 100"], [200, "Последние 200"], [250, "Последние 250"], [500, "Последние 500"]].map(([v, l]) => `<option value="${v}" ${state.matchesLimit === v ? "selected" : ""}>${l}</option>`).join("")}
+          ${[[2000, "Все в БД"], [10, "Последние 10"], [30, "Последние 30"], [50, "Последние 50"], [100, "Последние 100"], [200, "Последние 200"], [250, "Последние 250"], [500, "Последние 500"]].map(([v, l]) => `<option value="${v}" ${state.matchesLimit === v ? "selected" : ""}>${l}</option>`).join("")}
         </select>
       </div>
     </div>
