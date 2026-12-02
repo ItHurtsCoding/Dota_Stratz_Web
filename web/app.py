@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import hmac
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -173,7 +176,15 @@ class AnalyticsRoleBody(BaseModel):
     position: str = Field(..., min_length=1)  # POSITION_1..POSITION_5 | AUTO
 
 
-def create_app(db_path: Path | None = None) -> FastAPI:
+class AdminLoginBody(BaseModel):
+    password: str = ""
+
+
+def create_app(
+    db_path: Path | None = None,
+    admin_password: str | None = None,
+    lock_token_ui: bool | None = None,
+) -> FastAPI:
     app = FastAPI(
         title="Dota 2 Meta & Team Tracker Web",
         version=APP_VERSION,
@@ -189,6 +200,43 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     db = DatabaseManager(db_path=db_path) if db_path is not None else DatabaseManager()
     sync_service = SyncService(db=db)
     assets = AssetManager()
+
+    # Режим защиты публичного сервера (на локальном ПК без ADMIN_PASSWORD всё открыто)
+    effective_admin_pw = (admin_password if admin_password is not None else os.getenv("ADMIN_PASSWORD", "")).strip()
+    effective_lock_token = (
+        lock_token_ui
+        if lock_token_ui is not None
+        else (os.getenv("LOCK_TOKEN_UI", "").strip().lower() in ("1", "true", "yes"))
+    )
+
+    def _expected_admin_token() -> str:
+        return hmac.new(
+            effective_admin_pw.encode("utf-8"),
+            b"dota-stratz-web-admin-v1",
+            hashlib.sha256,
+        ).hexdigest()
+
+    def _is_admin(request: Request) -> bool:
+        if not effective_admin_pw:
+            return True
+        supplied = (request.headers.get("X-Admin-Token") or "").strip()
+        if not supplied:
+            return False
+        return hmac.compare_digest(supplied, _expected_admin_token())
+
+    def _require_admin(request: Request) -> None:
+        if not _is_admin(request):
+            raise HTTPException(
+                status_code=401,
+                detail="Требуется вход администратора (вкладка «Настройки» → «Режим администратора»).",
+            )
+
+    def _auth_payload(request: Request) -> dict[str, bool]:
+        return {
+            "admin_required": bool(effective_admin_pw),
+            "is_admin": _is_admin(request),
+            "token_locked": effective_lock_token,
+        }
 
     # Подключаем статику (фронтенд, локальные шрифты, иконки)
     if FRONTEND_DIR.exists():
@@ -213,15 +261,24 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return JSONResponse({"status": "ok", "message": "Dota 2 Meta & Team Tracker API is running."})
 
     # ------------------------------------------------------------------
-    # Bootstrap & Reference Data
+    # Bootstrap, Auth & Reference Data
     # ------------------------------------------------------------------
+    @app.post("/api/auth/login")
+    def api_admin_login(body: AdminLoginBody) -> dict[str, Any]:
+        if not effective_admin_pw:
+            return {"ok": True, "admin_token": "", "is_admin": True}
+        if not hmac.compare_digest(body.password.strip(), effective_admin_pw):
+            raise HTTPException(status_code=401, detail="Неверный пароль администратора.")
+        return {"ok": True, "admin_token": _expected_admin_token(), "is_admin": True}
+
     @app.get("/api/bootstrap")
-    def api_bootstrap() -> dict[str, Any]:
+    def api_bootstrap(request: Request) -> dict[str, Any]:
         heroes = db.get_heroes()
         members = db.get_team_members()
         return {
             "version": APP_VERSION,
             "has_token": bool(get_stratz_token()),
+            "auth": _auth_payload(request),
             "stratz_portal_url": STRATZ_API_PORTAL_URL,
             "theme": db.get_meta("ui_theme", "dark"),
             "font_preset": db.get_meta("ui_font_preset", "onest"),
@@ -611,7 +668,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         }
 
     @app.post("/api/team/member")
-    def api_upsert_member(body: MemberUpsertBody) -> dict[str, Any]:
+    def api_upsert_member(body: MemberUpsertBody, request: Request) -> dict[str, Any]:
+        _require_admin(request)
         try:
             sid32 = normalize_steam_id32(body.steam_id)
         except ValueError as exc:
@@ -630,22 +688,26 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return {"ok": True, "steam_account_id": sid32, "steam_id64": str(steam_id32_to_64(sid32))}
 
     @app.patch("/api/team/member/{steam_id}/slot")
-    def api_set_member_slot(steam_id: int, body: MemberSlotBody) -> dict[str, Any]:
+    def api_set_member_slot(steam_id: int, body: MemberSlotBody, request: Request) -> dict[str, Any]:
+        _require_admin(request)
         db.set_team_member_slot(steam_id, body.slot, swap=body.swap)
         return {"ok": True}
 
     @app.patch("/api/team/member/{steam_id}/rename")
-    def api_rename_member(steam_id: int, body: MemberRenameBody) -> dict[str, Any]:
+    def api_rename_member(steam_id: int, body: MemberRenameBody, request: Request) -> dict[str, Any]:
+        _require_admin(request)
         db.rename_team_member(steam_id, body.custom_name, body.role_note)
         return {"ok": True}
 
     @app.patch("/api/team/member/{steam_id}/hero")
-    def api_set_member_hero(steam_id: int, body: MemberHeroBody) -> dict[str, Any]:
+    def api_set_member_hero(steam_id: int, body: MemberHeroBody, request: Request) -> dict[str, Any]:
+        _require_admin(request)
         db.set_team_member_hero(steam_id, body.hero_id)
         return {"ok": True}
 
     @app.delete("/api/team/member/{steam_id}")
-    def api_delete_member(steam_id: int) -> dict[str, Any]:
+    def api_delete_member(steam_id: int, request: Request) -> dict[str, Any]:
+        _require_admin(request)
         db.remove_team_member(steam_id)
         return {"ok": True}
 
@@ -911,7 +973,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         }
 
     @app.patch("/api/matches/analytics/role")
-    def api_matches_set_role(body: AnalyticsRoleBody) -> dict[str, Any]:
+    def api_matches_set_role(body: AnalyticsRoleBody, request: Request) -> dict[str, Any]:
+        _require_admin(request)
         valid = {"AUTO", "POSITION_1", "POSITION_2", "POSITION_3", "POSITION_4", "POSITION_5"}
         pos = body.position.strip().upper()
         if pos not in valid:
@@ -1121,7 +1184,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     # 6. Settings & STRATZ Sync Actions
     # ------------------------------------------------------------------
     @app.get("/api/settings")
-    def api_settings() -> dict[str, Any]:
+    def api_settings(request: Request) -> dict[str, Any]:
         usage = db.get_api_usage_summary()
         lim_h = int(db.get_meta("stratz_x-ratelimit-limit-hour") or STRATZ_LIMIT_PER_HOUR)
         rem_h = int(db.get_meta("stratz_x-ratelimit-remaining-hour") or max(0, lim_h - usage.stratz_last_hour))
@@ -1130,6 +1193,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         h_cnt, i_cnt = assets.count_cached_icons()
         return {
             "has_token": bool(get_stratz_token()),
+            "auth": _auth_payload(request),
             "theme": db.get_meta("ui_theme", "dark"),
             "font_preset": db.get_meta("ui_font_preset", "onest"),
             "limits": {
@@ -1148,18 +1212,27 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         }
 
     @app.post("/api/settings/token")
-    def api_save_token(body: TokenBody) -> dict[str, Any]:
+    def api_save_token(body: TokenBody, request: Request) -> dict[str, Any]:
+        if effective_lock_token:
+            raise HTTPException(
+                status_code=403,
+                detail="Смена STRATZ API ключа через сайт отключена — токен защищён на сервере.",
+            )
+        _require_admin(request)
         save_stratz_token(body.token)
         return {"ok": True, "has_token": bool(get_stratz_token())}
 
     @app.post("/api/settings/appearance")
-    def api_save_appearance(body: AppearanceBody) -> dict[str, Any]:
-        db.set_meta("ui_theme", body.theme)
-        db.set_meta("ui_font_preset", body.font_preset)
-        return {"ok": True}
+    def api_save_appearance(body: AppearanceBody, request: Request) -> dict[str, Any]:
+        if _is_admin(request):
+            db.set_meta("ui_theme", body.theme)
+            db.set_meta("ui_font_preset", body.font_preset)
+            return {"ok": True, "local_only": False}
+        return {"ok": True, "local_only": True}
 
     @app.post("/api/settings/check-connection")
-    def api_check_connection() -> dict[str, Any]:
+    def api_check_connection(request: Request) -> dict[str, Any]:
+        _require_admin(request)
         results: list[str] = []
         try:
             t0 = time.perf_counter()
@@ -1179,7 +1252,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return {"ok": True, "summary": " · ".join(results)}
 
     @app.post("/api/sync/matches")
-    def api_sync_matches(body: SyncMatchesBody) -> dict[str, Any]:
+    def api_sync_matches(body: SyncMatchesBody, request: Request) -> dict[str, Any]:
+        _require_admin(request)
         rep = sync_service.sync_team_matches(
             target_matches=body.target_matches,
             team_only=body.team_only,
@@ -1189,31 +1263,37 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return dataclasses.asdict(rep)
 
     @app.post("/api/sync/team")
-    def api_sync_team(game_mode: str = "ALL_PICK_RANKED") -> dict[str, Any]:
+    def api_sync_team(request: Request, game_mode: str = "ALL_PICK_RANKED") -> dict[str, Any]:
+        _require_admin(request)
         rep = sync_service.sync_team(game_mode=game_mode)
         return dataclasses.asdict(rep)
 
     @app.post("/api/sync/meta")
     def api_sync_meta(
+        request: Request,
         game_mode: str = "ALL_PICK_RANKED",
         bracket: str = "ALL",
         position: str = "ALL",
     ) -> dict[str, Any]:
+        _require_admin(request)
         rep = sync_service.sync_meta(game_mode=game_mode, bracket_id=bracket, position_id=position)
         return dataclasses.asdict(rep)
 
     @app.post("/api/sync/overview-meta")
-    def api_sync_overview_meta(game_mode: str = "ALL_PICK_RANKED") -> dict[str, Any]:
+    def api_sync_overview_meta(request: Request, game_mode: str = "ALL_PICK_RANKED") -> dict[str, Any]:
+        _require_admin(request)
         rep = sync_service.sync_overview_role_meta(game_mode=game_mode, top_builds_per_role=5)
         return dataclasses.asdict(rep)
 
     @app.post("/api/sync/matchups")
-    def api_sync_matchups(body: SyncMatchupsBody) -> dict[str, Any]:
+    def api_sync_matchups(body: SyncMatchupsBody, request: Request) -> dict[str, Any]:
+        _require_admin(request)
         rep = sync_service.sync_draft_matchups(hero_ids=body.hero_ids, bracket_basic="DIVINE_IMMORTAL")
         return dataclasses.asdict(rep)
 
     @app.post("/api/sync/all")
-    def api_sync_all(game_mode: str = "ALL_PICK_RANKED") -> dict[str, Any]:
+    def api_sync_all(request: Request, game_mode: str = "ALL_PICK_RANKED") -> dict[str, Any]:
+        _require_admin(request)
         rep = sync_service.sync_all(game_mode=game_mode, include_constants=True)
         return dataclasses.asdict(rep)
 

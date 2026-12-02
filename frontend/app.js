@@ -92,11 +92,27 @@ function toast(msg, kind = "ok") {
   setTimeout(() => el.remove(), 4200);
 }
 
+function getAdminToken() {
+  try { return localStorage.getItem("dota_admin_token") || ""; } catch { return ""; }
+}
+
+function setAdminToken(tok) {
+  try {
+    if (tok) localStorage.setItem("dota_admin_token", tok);
+    else localStorage.removeItem("dota_admin_token");
+  } catch {}
+}
+
+function isAdminMode() {
+  const a = state.bootstrap?.auth;
+  return !a?.admin_required || !!a?.is_admin;
+}
+
 async function api(url, opts = {}) {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-    ...opts,
-  });
+  const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+  const adminTok = getAdminToken();
+  if (adminTok) headers["X-Admin-Token"] = adminTok;
+  const res = await fetch(url, { ...opts, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.detail || data.message || `HTTP ${res.status}`);
   return data;
@@ -130,11 +146,14 @@ async function init() {
   state.heroesById = new Map(boot.heroes.map((h) => [h.hero_id, h]));
   state.gameMode = boot.selected_game_mode || "ALL_PICK_RANKED";
 
-  document.documentElement.dataset.theme = boot.theme || "dark";
-  document.documentElement.dataset.font = boot.font_preset || "onest";
+  const localTheme = (() => { try { return localStorage.getItem("dota_theme"); } catch { return null; } })();
+  const localFont = (() => { try { return localStorage.getItem("dota_font"); } catch { return null; } })();
+  document.documentElement.dataset.theme = localTheme || boot.theme || "dark";
+  document.documentElement.dataset.font = localFont || boot.font_preset || "onest";
   document.getElementById("sidebar-version").textContent = `v${boot.version} Web · STRATZ & Valve`;
-  document.getElementById("topbar-sync-meta").textContent = boot.last_sync_meta ? `· Обновлено ${boot.last_sync_meta}` : "";
+  document.getElementById("topbar-sync-meta").textContent = boot.last_sync_meta ? `Обновлено ${boot.last_sync_meta}` : "";
   document.getElementById("token-banner").classList.toggle("hidden", !!boot.has_token);
+  document.getElementById("global-refresh-btn")?.classList.toggle("hidden", !isAdminMode());
 
   const modeSel = document.getElementById("global-mode-select");
   modeSel.innerHTML = boot.game_modes
@@ -182,6 +201,7 @@ async function refreshBootstrap() {
   state.heroesById = new Map(boot.heroes.map((h) => [h.hero_id, h]));
   document.getElementById("token-banner").classList.toggle("hidden", !!boot.has_token);
   document.getElementById("topbar-sync-meta").textContent = boot.last_sync_meta ? `Обновлено ${boot.last_sync_meta}` : "";
+  document.getElementById("global-refresh-btn")?.classList.toggle("hidden", !isAdminMode());
 }
 
 function switchTab(tab) {
@@ -2102,10 +2122,15 @@ async function renderDraft(view) {
     sel.addEventListener("change", async () => {
       const slot = Number(sel.dataset.draftPlayer);
       const sid = Number(sel.value);
-      if (sid > 0) await api(`/api/team/member/${sid}/slot`, { method: "PATCH", body: JSON.stringify({ slot, swap: true }) });
-      else if (bySlot.get(slot)) await api(`/api/team/member/${bySlot.get(slot).steam_account_id}/slot`, { method: "PATCH", body: JSON.stringify({ slot: 0, swap: false }) });
-      await refreshBootstrap();
-      renderDraft(view);
+      try {
+        if (sid > 0) await api(`/api/team/member/${sid}/slot`, { method: "PATCH", body: JSON.stringify({ slot, swap: true }) });
+        else if (bySlot.get(slot)) await api(`/api/team/member/${bySlot.get(slot).steam_account_id}/slot`, { method: "PATCH", body: JSON.stringify({ slot: 0, swap: false }) });
+        await refreshBootstrap();
+        renderDraft(view);
+      } catch (err) {
+        toast(err.message, "err");
+        renderDraft(view);
+      }
     });
   });
 
@@ -2148,43 +2173,83 @@ async function renderDraft(view) {
 // ------------------------------------------------------------------
 async function renderSettings(view) {
   const data = await api("/api/settings");
+  const auth = data.auth || { admin_required: false, is_admin: true, token_locked: false };
   const lim = data.limits;
   const hourPct = Math.round((lim.hour_remaining / Math.max(1, lim.hour_limit)) * 100);
   const dayPct = Math.round((lim.day_remaining / Math.max(1, lim.day_limit)) * 100);
+  const curTheme = document.documentElement.dataset.theme || data.theme || "dark";
+  const curFont = document.documentElement.dataset.font || data.font_preset || "onest";
 
   view.innerHTML = `
     <div class="section-title">Настройки и диагностика</div>
 
+    ${auth.admin_required ? `
+      <div class="card" style="display:flex;flex-direction:column;gap:10px;border-color:${auth.is_admin ? "#24663c" : "var(--border)"};">
+        <div class="page-header">
+          <div class="fw-700">Режим администратора</div>
+          <span class="badge" style="background:${auth.is_admin ? "#133624" : "#212a36"};color:${auth.is_admin ? "#56e37a" : "#9fb0c7"};padding:4px 10px;">
+            ${auth.is_admin ? "Вы вошли как администратор" : "Режим просмотра (гость)"}
+          </span>
+        </div>
+        <div class="muted-label">
+          ${auth.is_admin
+            ? "Доступны редактирование состава команды, смена ролей в аналитике и синхронизация с STRATZ API."
+            : "Просмотр всей статистики, графиков, билдов и Draft Simulator 9000 открыт всем. Введите пароль администратора, чтобы редактировать состав или обновлять базу."}
+        </div>
+        ${auth.is_admin ? `
+          <div class="toolbar-row">
+            <button type="button" id="s-admin-logout" class="btn btn-ghost">Выйти из режима администратора</button>
+          </div>
+        ` : `
+          <div class="toolbar-row">
+            <input id="s-admin-pw" type="password" class="text-input" placeholder="Пароль администратора..." style="flex:1;max-width:320px;" />
+            <button type="button" id="s-admin-login" class="btn btn-gold">Войти</button>
+          </div>
+        `}
+      </div>` : ""}
+
     <div class="card" style="display:flex;flex-direction:column;gap:12px;">
-      <div class="fw-700">Оформление интерфейса</div>
+      <div class="fw-700">Оформление интерфейса ${auth.admin_required && !auth.is_admin ? `<span class="muted-label" style="font-weight:500;">(сохраняется локально в вашем браузере)</span>` : ""}</div>
       <div class="toolbar-row">
         <label class="muted-label">Тема:</label>
         <select id="s-theme" class="select-input">
-          <option value="dark" ${data.theme === "dark" ? "selected" : ""}>Тёмная (STRATZ Dark)</option>
-          <option value="oled" ${data.theme === "oled" ? "selected" : ""}>OLED Black</option>
-          <option value="light" ${data.theme === "light" ? "selected" : ""}>Светлая (Daylight)</option>
+          <option value="dark" ${curTheme === "dark" ? "selected" : ""}>Тёмная (STRATZ Dark)</option>
+          <option value="oled" ${curTheme === "oled" ? "selected" : ""}>OLED Black</option>
+          <option value="light" ${curTheme === "light" ? "selected" : ""}>Светлая (Daylight)</option>
         </select>
         <label class="muted-label">Шрифт:</label>
         <select id="s-font" class="select-input">
-          <option value="onest" ${data.font_preset === "onest" ? "selected" : ""}>Onest (по умолчанию)</option>
-          <option value="inter" ${data.font_preset === "inter" ? "selected" : ""}>Inter (эталон дашбордов)</option>
-          <option value="golos" ${data.font_preset === "golos" ? "selected" : ""}>Golos Text (чёткий русский)</option>
-          <option value="ibm_plex" ${data.font_preset === "ibm_plex" ? "selected" : ""}>IBM Plex Sans (строгий)</option>
-          <option value="rubik" ${data.font_preset === "rubik" ? "selected" : ""}>Rubik (игровой UI)</option>
-          <option value="manrope_exo" ${data.font_preset === "manrope_exo" ? "selected" : ""}>Manrope + Exo 2</option>
+          <option value="onest" ${curFont === "onest" ? "selected" : ""}>Onest (по умолчанию)</option>
+          <option value="inter" ${curFont === "inter" ? "selected" : ""}>Inter (эталон дашбордов)</option>
+          <option value="golos" ${curFont === "golos" ? "selected" : ""}>Golos Text (чёткий русский)</option>
+          <option value="ibm_plex" ${curFont === "ibm_plex" ? "selected" : ""}>IBM Plex Sans (строгий)</option>
+          <option value="rubik" ${curFont === "rubik" ? "selected" : ""}>Rubik (игровой UI)</option>
+          <option value="manrope_exo" ${curFont === "manrope_exo" ? "selected" : ""}>Manrope + Exo 2</option>
         </select>
       </div>
     </div>
 
     <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-      <div class="fw-700">STRATZ GraphQL API токен</div>
-      <div class="muted-label">Получите бесплатный ключ на <a href="https://stratz.com/api" target="_blank" style="color:#7dd3fc;">https://stratz.com/api</a> (15 000 запросов/день). Сохраняется локально в <code>.env</code>.</div>
-      <div class="toolbar-row">
-        <input id="s-token-in" type="password" class="text-input" placeholder="${data.has_token ? "Токен задан (введите новый для замены)..." : "Вставьте JWT-токен STRATZ..."}" style="flex:1;" />
-        <button id="s-save-token" class="btn btn-primary">Сохранить ключ</button>
-        <button id="s-check-conn" class="btn">Проверить связь</button>
+      <div class="page-header">
+        <div class="fw-700">STRATZ GraphQL API токен</div>
+        <span class="badge" style="background:${data.has_token ? "#133624" : "#3b171b"};color:${data.has_token ? "#56e37a" : "#ff7b7b"};padding:3px 9px;">
+          ${data.has_token ? "Активен" : "Не задан"}
+        </span>
       </div>
-      <div id="s-conn-out" class="muted-label">Статус токена: ${data.has_token ? "активен" : "не задан"}</div>
+      ${auth.token_locked ? `
+        <div class="chip" style="font-size:12.5px;color:#9fb0c7;">
+          Токен хранится в зашифрованных переменных сервера — просмотр и изменение через веб-интерфейс отключены в целях безопасности.
+        </div>
+        ${auth.is_admin ? `<div class="toolbar-row"><button type="button" id="s-check-conn" class="btn">Проверить связь</button><span id="s-conn-out" class="muted-label"></span></div>` : ""}
+      ` : `
+        <div class="muted-label">Получите бесплатный ключ на <a href="https://stratz.com/api" target="_blank" style="color:#7dd3fc;">https://stratz.com/api</a> (15 000 запросов/день). Сохраняется локально в <code>.env</code>.</div>
+        <div class="toolbar-row">
+          <input id="s-token-in" type="password" class="text-input" placeholder="${data.has_token ? "Токен задан (введите новый для замены)..." : "Вставьте JWT-токен STRATZ..."}" style="flex:1;" />
+          <button type="button" id="s-save-token" class="btn btn-primary">Сохранить ключ</button>
+          <button type="button" id="s-check-conn" class="btn">Проверить связь</button>
+        </div>
+        <div id="s-conn-out" class="muted-label">Статус токена: ${data.has_token ? "активен" : "не задан"}</div>
+      `}
     </div>
 
     <div class="card" style="display:flex;flex-direction:column;gap:10px;">
@@ -2222,23 +2287,58 @@ async function renderSettings(view) {
     const font_preset = view.querySelector("#s-font").value;
     document.documentElement.dataset.theme = theme;
     document.documentElement.dataset.font = font_preset;
+    try {
+      localStorage.setItem("dota_theme", theme);
+      localStorage.setItem("dota_font", font_preset);
+    } catch {}
     await api("/api/settings/appearance", { method: "POST", body: JSON.stringify({ theme, font_preset }) });
     toast("Оформление сохранено!");
   };
   view.querySelector("#s-theme").addEventListener("change", saveAppearance);
   view.querySelector("#s-font").addEventListener("change", saveAppearance);
-  view.querySelector("#s-save-token").addEventListener("click", async () => {
-    const tok = view.querySelector("#s-token-in").value.trim();
-    const res = await api("/api/settings/token", { method: "POST", body: JSON.stringify({ token: tok }) });
+
+  const doAdminLogin = async () => {
+    const pw = view.querySelector("#s-admin-pw")?.value || "";
+    try {
+      const res = await api("/api/auth/login", { method: "POST", body: JSON.stringify({ password: pw }) });
+      setAdminToken(res.admin_token || "");
+      await refreshBootstrap();
+      toast("Режим администратора активирован!");
+      renderSettings(view);
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  };
+  view.querySelector("#s-admin-login")?.addEventListener("click", doAdminLogin);
+  view.querySelector("#s-admin-pw")?.addEventListener("keydown", (e) => { if (e.key === "Enter") doAdminLogin(); });
+  view.querySelector("#s-admin-logout")?.addEventListener("click", async () => {
+    setAdminToken("");
     await refreshBootstrap();
-    toast(res.has_token ? "STRATZ API ключ сохранён!" : "Ключ очищен.");
+    toast("Вышли из режима администратора.");
     renderSettings(view);
   });
-  view.querySelector("#s-check-conn").addEventListener("click", async () => {
+
+  view.querySelector("#s-save-token")?.addEventListener("click", async () => {
+    const tok = view.querySelector("#s-token-in").value.trim();
+    try {
+      const res = await api("/api/settings/token", { method: "POST", body: JSON.stringify({ token: tok }) });
+      await refreshBootstrap();
+      toast(res.has_token ? "STRATZ API ключ сохранён!" : "Ключ очищен.");
+      renderSettings(view);
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+  view.querySelector("#s-check-conn")?.addEventListener("click", async () => {
     const out = view.querySelector("#s-conn-out");
-    out.textContent = "Проверка соединения...";
-    const res = await api("/api/settings/check-connection", { method: "POST" });
-    out.textContent = res.summary;
+    if (out) out.textContent = "Проверка соединения...";
+    try {
+      const res = await api("/api/settings/check-connection", { method: "POST" });
+      if (out) out.textContent = res.summary;
+    } catch (err) {
+      if (out) out.textContent = err.message;
+      toast(err.message, "err");
+    }
   });
 }
 
