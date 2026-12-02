@@ -41,7 +41,64 @@ const state = {
   draftRandomMode: "best_mixed",
   draftRecSlot: 0,
   draftRecData: null,
+  // Universal Sorting State across all tables & grids
+  sort: {
+    overviewMeta: { key: "rating", dir: "desc" },
+    meta: { key: "sort_score", dir: "desc" },
+    teamPool: { key: "score", dir: "desc" },
+    matchesList: { key: "date", dir: "desc" },
+    scoreboard: { key: "networth", dir: "desc" },
+    topHeroes: { key: "games", dir: "desc" },
+    playerProfiles: { key: "matches", dir: "desc" },
+    factors: { key: "confidence", dir: "desc" },
+  },
 };
+
+function sortList(list, spec, getters) {
+  const getter = getters[spec.key];
+  if (!getter) return [...list];
+  const mul = spec.dir === "asc" ? 1 : -1;
+  return [...list].sort((a, b) => {
+    const va = getter(a);
+    const vb = getter(b);
+    const aNull = va === null || va === undefined || Number.isNaN(va);
+    const bNull = vb === null || vb === undefined || Number.isNaN(vb);
+    if (aNull && bNull) return 0;
+    if (aNull) return 1;
+    if (bNull) return -1;
+    if (typeof va === "string" || typeof vb === "string") {
+      return String(va).localeCompare(String(vb), "ru") * mul;
+    }
+    return (Number(va) - Number(vb)) * mul;
+  });
+}
+
+function toggleSort(tableKey, colKey, defaultDir = "desc") {
+  const spec = state.sort[tableKey];
+  if (!spec) return;
+  if (spec.key === colKey) {
+    spec.dir = spec.dir === "desc" ? "asc" : "desc";
+  } else {
+    spec.key = colKey;
+    spec.dir = defaultDir;
+  }
+}
+
+function sortTh(tableKey, colKey, label, defaultDir = "desc") {
+  const spec = state.sort[tableKey] || {};
+  const active = spec.key === colKey;
+  const arrow = active ? (spec.dir === "desc" ? "↓" : "↑") : "↕";
+  return `<th class="sortable-th ${active ? "sort-active" : ""}" data-sort-table="${tableKey}" data-sort-key="${colKey}" data-sort-def="${defaultDir}" title="Сортировать по: ${esc(label)}">${label}<span class="sort-arrow">${arrow}</span></th>`;
+}
+
+function wireSortHeaders(root, tableKey, onSorted) {
+  root.querySelectorAll(`th[data-sort-table="${tableKey}"]`).forEach((th) => {
+    th.addEventListener("click", () => {
+      toggleSort(tableKey, th.dataset.sortKey, th.dataset.sortDef || "desc");
+      onSorted();
+    });
+  });
+}
 
 // ------------------------------------------------------------------
 // Utilities
@@ -236,9 +293,14 @@ async function renderOverview(view) {
   const ar = data.avg_rank;
   const form = data.team_form;
 
+  const ovGetters = {
+    rating: (e) => e.rating,
+    win_rate: (e) => e.win_rate,
+    match_count: (e) => e.match_count,
+  };
   const roleCols = [1, 2, 3, 4, 5].map((slot) => {
     const r = ROLE_META[slot];
-    const items = data.role_meta[r.posId] || [];
+    const items = sortList(data.role_meta[r.posId] || [], state.sort.overviewMeta, ovGetters);
     return `
       <div class="card" style="padding:12px;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
@@ -308,7 +370,17 @@ async function renderOverview(view) {
       </div>
     </div>
 
-    <div class="section-title" style="margin-top:4px;">Immortal 7k+ Мета по 5 позициям</div>
+    <div class="page-header" style="margin-top:4px;">
+      <div class="section-title">Immortal 7k+ Мета по 5 позициям</div>
+      <div class="filter-field">
+        <label class="muted-label" for="ov-meta-sort">Сортировка:</label>
+        <select id="ov-meta-sort" class="select-input">
+          <option value="rating" ${state.sort.overviewMeta.key === "rating" ? "selected" : ""}>По рейтингу (тир)</option>
+          <option value="win_rate" ${state.sort.overviewMeta.key === "win_rate" ? "selected" : ""}>По винрейту ↓</option>
+          <option value="match_count" ${state.sort.overviewMeta.key === "match_count" ? "selected" : ""}>По матчам ↓</option>
+        </select>
+      </div>
+    </div>
     <div class="grid-5">${roleCols}</div>
 
     <div class="card">
@@ -332,6 +404,10 @@ async function renderOverview(view) {
   `;
 
   view.querySelector("#ov-open-draft")?.addEventListener("click", () => switchTab("draft"));
+  view.querySelector("#ov-meta-sort")?.addEventListener("change", (e) => {
+    state.sort.overviewMeta = { key: e.target.value, dir: "desc" };
+    renderOverview(view);
+  });
   view.querySelector("#ov-manage-roster")?.addEventListener("click", () => openRosterModal());
   view.querySelector("#ov-stack-wr-card")?.addEventListener("click", () => {
     state.matchesSubview = "analytics";
@@ -363,7 +439,19 @@ async function renderOverview(view) {
 async function renderMeta(view) {
   const data = await api(`/api/meta?game_mode=${encodeURIComponent(state.gameMode)}&bracket=${encodeURIComponent(state.metaBracket)}&position=${encodeURIComponent(state.metaPosition)}`);
   const q = state.metaSearch.trim().toLowerCase();
-  const filtered = data.rows.filter((r) => !q || r.hero_name.toLowerCase().includes(q));
+  const metaGetters = {
+    sort_score: (r) => r.sort_score,
+    hero_name: (r) => r.hero_name,
+    win_rate: (r) => r.win_rate,
+    win_rate_delta: (r) => r.win_rate_delta,
+    pick_rate: (r) => r.pick_rate,
+    match_count: (r) => r.match_count,
+  };
+  const filtered = sortList(
+    data.rows.filter((r) => !q || r.hero_name.toLowerCase().includes(q)),
+    state.sort.meta,
+    metaGetters
+  );
 
   let contentHtml = "";
   if (state.metaView === "tierlist") {
@@ -395,7 +483,16 @@ async function renderMeta(view) {
     contentHtml = `
       <div class="data-table-wrap">
         <table class="data-table">
-          <thead><tr><th>Тир</th><th>Герой</th><th>Винрейт</th><th>Тренд 3д</th><th>Пикрейт</th><th>Матчи</th></tr></thead>
+          <thead>
+            <tr>
+              ${sortTh("meta", "sort_score", "Тир")}
+              ${sortTh("meta", "hero_name", "Герой", "asc")}
+              ${sortTh("meta", "win_rate", "Винрейт")}
+              ${sortTh("meta", "win_rate_delta", "Тренд 3д")}
+              ${sortTh("meta", "pick_rate", "Пикрейт")}
+              ${sortTh("meta", "match_count", "Матчи")}
+            </tr>
+          </thead>
           <tbody>
             ${filtered.map((r) => `
               <tr data-open-hero="${r.hero_id}">
@@ -412,11 +509,12 @@ async function renderMeta(view) {
       </div>`;
   }
 
+  const metaSortVal = `${state.sort.meta.key}:${state.sort.meta.dir}`;
   view.innerHTML = `
     <div class="page-header">
       <div>
         <div class="section-title">Мета и билды (${filtered.length} героев)</div>
-        <div class="muted-label">Кликните по любому герою, чтобы открыть сборки предметов и про-билд 7k+</div>
+        <div class="muted-label">Кликните по заголовку колонки для сортировки · клик по герою — сборки предметов и про-билд 7k+</div>
       </div>
       <div class="toolbar-row">
         <div class="pill-group">
@@ -434,7 +532,19 @@ async function renderMeta(view) {
       <select id="meta-bracket-sel" class="select-input">
         ${state.bootstrap.brackets.map((b) => `<option value="${esc(b.code)}" ${b.code === state.metaBracket ? "selected" : ""}>${esc(b.label)}</option>`).join("")}
       </select>
-      <input id="meta-search-in" class="text-input" placeholder="Поиск героя..." value="${esc(state.metaSearch)}" style="min-width:190px;margin-left:auto;" />
+      <div class="filter-field">
+        <label class="muted-label" for="meta-sort-sel">Сортировка:</label>
+        <select id="meta-sort-sel" class="select-input">
+          <option value="sort_score:desc" ${metaSortVal === "sort_score:desc" ? "selected" : ""}>По рейтингу (тир)</option>
+          <option value="win_rate:desc" ${metaSortVal === "win_rate:desc" ? "selected" : ""}>Винрейт ↓</option>
+          <option value="win_rate:asc" ${metaSortVal === "win_rate:asc" ? "selected" : ""}>Винрейт ↑</option>
+          <option value="win_rate_delta:desc" ${metaSortVal === "win_rate_delta:desc" ? "selected" : ""}>Тренд 3д ↓</option>
+          <option value="pick_rate:desc" ${metaSortVal === "pick_rate:desc" ? "selected" : ""}>Пикрейт ↓</option>
+          <option value="match_count:desc" ${metaSortVal === "match_count:desc" ? "selected" : ""}>Матчи ↓</option>
+          <option value="hero_name:asc" ${metaSortVal === "hero_name:asc" ? "selected" : ""}>Герой А–Я</option>
+        </select>
+      </div>
+      <input id="meta-search-in" class="text-input" placeholder="Поиск героя..." value="${esc(state.metaSearch)}" style="min-width:170px;margin-left:auto;" />
     </div>
 
     ${filtered.length ? contentHtml : `<div class="card muted-label">Нет данных для выбранного среза — нажмите «Обновить срез».</div>`}
@@ -443,7 +553,13 @@ async function renderMeta(view) {
   view.querySelectorAll("[data-mview]").forEach((b) => b.addEventListener("click", () => { state.metaView = b.dataset.mview; renderMeta(view); }));
   view.querySelectorAll("[data-mpos]").forEach((b) => b.addEventListener("click", () => { state.metaPosition = b.dataset.mpos; renderMeta(view); }));
   view.querySelector("#meta-bracket-sel").addEventListener("change", (e) => { state.metaBracket = e.target.value; renderMeta(view); });
+  view.querySelector("#meta-sort-sel").addEventListener("change", (e) => {
+    const [k, d] = e.target.value.split(":");
+    state.sort.meta = { key: k, dir: d || "desc" };
+    renderMeta(view);
+  });
   view.querySelector("#meta-search-in").addEventListener("input", (e) => { state.metaSearch = e.target.value; renderMeta(view); });
+  wireSortHeaders(view, "meta", () => renderMeta(view));
   view.querySelector("#meta-sync-slice").addEventListener("click", async (e) => {
     e.target.disabled = true;
     try {
@@ -531,7 +647,19 @@ async function renderTeam(view) {
   }
   const preview = rows.find((r) => r.hero_id === state.teamPreviewHeroId) || rows[0];
   const q = state.teamSearch.trim().toLowerCase();
-  const filteredRows = rows.filter((r) => !q || r.hero_name.toLowerCase().includes(q));
+  const teamGetters = {
+    hero_name: (r) => r.hero_name,
+    match_count: (r) => r.match_count,
+    win_rate: (r) => r.win_rate,
+    meta_win_rate: (r) => r.meta_win_rate,
+    synergy_score: (r) => r.synergy_score,
+    score: (r) => r.score,
+  };
+  const filteredRows = sortList(
+    rows.filter((r) => !q || r.hero_name.toLowerCase().includes(q)),
+    state.sort.teamPool,
+    teamGetters
+  );
 
   view.innerHTML = `
     <div class="page-header">
@@ -584,12 +712,23 @@ async function renderTeam(view) {
     ${selPlayer ? `
       <div class="card toolbar-row">
         <span class="fw-700">Герой для ${esc(selPlayer.custom_name)}:</span>
-        <input id="team-hero-search" class="text-input" placeholder="Поиск героя..." value="${esc(state.teamSearch)}" style="width:190px;" />
-        <select id="team-hero-select" class="select-input" style="min-width:210px;">
+        <input id="team-hero-search" class="text-input" placeholder="Поиск героя..." value="${esc(state.teamSearch)}" style="width:170px;" />
+        <select id="team-hero-select" class="select-input" style="min-width:190px;">
           ${heroOptionsHtml(selPlayer.selected_hero_id, "— Не выбран —")}
         </select>
+        <div class="filter-field">
+          <label class="muted-label" for="team-pool-sort">Сортировка:</label>
+          <select id="team-pool-sort" class="select-input">
+            <option value="score:desc" ${state.sort.teamPool.key === "score" ? "selected" : ""}>Оценка (вердикт) ↓</option>
+            <option value="win_rate:desc" ${state.sort.teamPool.key === "win_rate" && state.sort.teamPool.dir === "desc" ? "selected" : ""}>Личный WR ↓</option>
+            <option value="win_rate:asc" ${state.sort.teamPool.key === "win_rate" && state.sort.teamPool.dir === "asc" ? "selected" : ""}>Личный WR ↑</option>
+            <option value="match_count:desc" ${state.sort.teamPool.key === "match_count" ? "selected" : ""}>Опыт (игры) ↓</option>
+            <option value="meta_win_rate:desc" ${state.sort.teamPool.key === "meta_win_rate" ? "selected" : ""}>В мете ↓</option>
+            <option value="synergy_score:desc" ${state.sort.teamPool.key === "synergy_score" ? "selected" : ""}>Синергия ↓</option>
+            <option value="hero_name:asc" ${state.sort.teamPool.key === "hero_name" ? "selected" : ""}>Герой А–Я</option>
+          </select>
+        </div>
         <button id="team-clear-pick" class="btn btn-ghost" ${selPlayer.selected_hero_id ? "" : "disabled"}>Сбросить пик</button>
-        <span class="muted-label" style="margin-left:auto;">Клик по строке — разбор связок · 2× клик — выбрать в пик</span>
       </div>
 
       ${preview ? `
@@ -612,15 +751,25 @@ async function renderTeam(view) {
 
       <div class="data-table-wrap">
         <table class="data-table">
-          <thead><tr><th>Герой</th><th>Опыт</th><th>Личный WR</th><th>Связка с командой</th><th>Вердикт</th></tr></thead>
+          <thead>
+            <tr>
+              ${sortTh("teamPool", "hero_name", "Герой", "asc")}
+              ${sortTh("teamPool", "match_count", "Опыт")}
+              ${sortTh("teamPool", "win_rate", "Личный WR")}
+              ${sortTh("teamPool", "meta_win_rate", "В мете")}
+              ${sortTh("teamPool", "synergy_score", "Связка с командой")}
+              ${sortTh("teamPool", "score", "Вердикт")}
+            </tr>
+          </thead>
           <tbody>
             ${filteredRows.map((r) => `
               <tr class="${r.hero_id === preview?.hero_id ? "selected-row" : ""}" data-pool-hero="${r.hero_id}">
                 <td><div class="hero-cell"><img class="hero-icon" src="${esc(r.icon)}" alt="" /><span style="${r.is_picked ? "color:#f0b429;" : ""}">${esc(r.hero_name)}</span></div></td>
                 <td class="text-muted">${r.match_count} игр · ${esc(r.experience_label)}</td>
                 <td>${renderWrBar(r.win_rate, false)}</td>
+                <td>${r.meta_win_rate != null ? `<span class="fw-700" style="color:${wrColor(r.meta_win_rate).txt}">${r.meta_win_rate.toFixed(1)}%</span>` : `<span class="text-muted">—</span>`}</td>
                 <td style="color:${r.synergy_short.startsWith("В стаке тяжело") ? "#ff7b7b" : (r.synergy_short.startsWith("Топ связка") || r.synergy_score >= 3 ? "#56e37a" : "#7dd3fc")};font-weight:600;">${esc(r.synergy_short)}</td>
-                <td class="fw-700" style="color:${r.verdict_color};">${esc(r.verdict_label)}</td>
+                <td class="fw-700" style="color:${r.verdict_color};">${esc(r.verdict_label)} <span class="muted-label" style="font-size:11px;">(${r.score})</span></td>
               </tr>
             `).join("")}
           </tbody>
@@ -650,6 +799,12 @@ async function renderTeam(view) {
     el.addEventListener("dblclick", () => openRosterModal(Number(el.dataset.slot)));
   });
   view.querySelector("#team-hero-search")?.addEventListener("input", (e) => { state.teamSearch = e.target.value; renderTeam(view); });
+  view.querySelector("#team-pool-sort")?.addEventListener("change", (e) => {
+    const [k, d] = e.target.value.split(":");
+    state.sort.teamPool = { key: k, dir: d || "desc" };
+    renderTeam(view);
+  });
+  wireSortHeaders(view, "teamPool", () => renderTeam(view));
   view.querySelector("#team-hero-select")?.addEventListener("change", async (e) => {
     await api(`/api/team/member/${state.teamSelectedSid}/hero`, { method: "PATCH", body: JSON.stringify({ hero_id: Number(e.target.value) }) });
     await refreshBootstrap();
@@ -1126,6 +1281,19 @@ function buildMatchScoreboardHtml(detail) {
   const maxTdmg = Math.max(1, ...allP.map((p) => p.tower_damage || 0));
   const posShort = { POSITION_1: "Pos 1", POSITION_2: "Pos 2", POSITION_3: "Pos 3", POSITION_4: "Pos 4", POSITION_5: "Pos 5" };
 
+  const sbGetters = {
+    hero: (p) => p.alias_name || p.persona_name || p.hero_name,
+    kda: (p) => (p.kills + p.assists) / Math.max(1, p.deaths),
+    networth: (p) => p.networth || 0,
+    gpm: (p) => p.gpm || 0,
+    lh: (p) => p.last_hits || 0,
+    hdmg: (p) => p.hero_damage || 0,
+    tdmg: (p) => p.tower_damage || 0,
+    imp: (p) => p.imp || 0,
+  };
+  const sortedAllies = sortList(detail.allies || [], state.sort.scoreboard, sbGetters);
+  const sortedEnemies = sortList(detail.enemies || [], state.sort.scoreboard, sbGetters);
+
   const renderRows = (list, isAlly) => list.map((p) => {
     const hdPct = Math.round(((p.hero_damage || 0) / maxHdmg) * 100);
     const tdPct = Math.round(((p.tower_damage || 0) / maxTdmg) * 100);
@@ -1162,18 +1330,31 @@ function buildMatchScoreboardHtml(detail) {
   }).join("");
 
   return `
-    <div style="display:flex;flex-direction:column;gap:8px;">
-      <div class="fw-700" style="font-size:13px;">Полная статистика матча (10 игроков)</div>
+    <div id="match-scoreboard-wrap" style="display:flex;flex-direction:column;gap:8px;">
+      <div class="page-header">
+        <div class="fw-700" style="font-size:13px;">Полная статистика матча (10 игроков)</div>
+        <span class="muted-label" style="font-size:11px;">Клик по заголовку колонки — сортировка внутри команд</span>
+      </div>
       <div class="data-table-wrap">
         <table class="data-table">
           <thead>
-            <tr><th>Игрок / Герой</th><th>K / D / A</th><th>NW</th><th>GPM / XPM</th><th>LH / DN</th><th>Урон героям</th><th>Вышки</th><th>IMP</th><th>Сборка</th></tr>
+            <tr>
+              ${sortTh("scoreboard", "hero", "Игрок / Герой", "asc")}
+              ${sortTh("scoreboard", "kda", "K / D / A")}
+              ${sortTh("scoreboard", "networth", "NW")}
+              ${sortTh("scoreboard", "gpm", "GPM / XPM")}
+              ${sortTh("scoreboard", "lh", "LH / DN")}
+              ${sortTh("scoreboard", "hdmg", "Урон героям")}
+              ${sortTh("scoreboard", "tdmg", "Вышки")}
+              ${sortTh("scoreboard", "imp", "IMP")}
+              <th>Сборка</th>
+            </tr>
           </thead>
           <tbody>
             <tr><td colspan="9" style="background:rgba(46,160,67,0.12);color:#56e37a;font-weight:800;font-size:11.5px;padding:6px 12px;">НАША КОМАНДА (${detail.team_totals?.our_kills ?? 0} убийств · Средний GPM ${detail.team_totals?.our_avg_gpm ?? 0})</td></tr>
-            ${renderRows(detail.allies || [], true)}
+            ${renderRows(sortedAllies, true)}
             <tr><td colspan="9" style="background:rgba(217,83,79,0.12);color:#ff7b7b;font-weight:800;font-size:11.5px;padding:6px 12px;">ВРАГИ (${detail.team_totals?.enemy_kills ?? 0} убийств · Средний GPM ${detail.team_totals?.enemy_avg_gpm ?? 0})</td></tr>
-            ${renderRows(detail.enemies || [], false)}
+            ${renderRows(sortedEnemies, false)}
           </tbody>
         </table>
       </div>
@@ -1342,17 +1523,32 @@ async function renderMatches(view) {
   let analyticsCharts = null;
   let bodyHtml = "";
   if (state.matchesSubview === "list") {
-    if (!state.matchesSelectedId || !listData.matches.some((m) => m.match_id === state.matchesSelectedId)) {
-      state.matchesSelectedId = listData.matches[0]?.match_id || 0;
+    const sortedMatches = sortList(listData.matches || [], state.sort.matchesList, {
+      date: (m) => m.start_timestamp || m.match_id,
+      result: (m) => (m.is_victory ? 1 : 0),
+      stack: (m) => m.stack_size || 0,
+      verdict: (m) => m.verdict_tag || "",
+      duration: (m) => m.duration_seconds || 0,
+    });
+    if (!state.matchesSelectedId || !sortedMatches.some((m) => m.match_id === state.matchesSelectedId)) {
+      state.matchesSelectedId = sortedMatches[0]?.match_id || 0;
     }
     detail = state.matchesSelectedId ? await api(`/api/matches/${state.matchesSelectedId}`) : null;
     bodyHtml = `
       <div class="matches-split">
         <div class="data-table-wrap" style="max-height:76vh;overflow-y:auto;">
           <table class="data-table">
-            <thead><tr><th>Итог</th><th>Кто играл</th><th>Вердикт</th><th>Линии</th><th>Длит.</th></tr></thead>
+            <thead>
+              <tr>
+                ${sortTh("matchesList", "result", "Итог")}
+                ${sortTh("matchesList", "stack", "Кто играл")}
+                ${sortTh("matchesList", "verdict", "Вердикт", "asc")}
+                <th>Линии</th>
+                ${sortTh("matchesList", "duration", "Длит.")}
+              </tr>
+            </thead>
             <tbody>
-              ${listData.matches.map((m) => `
+              ${sortedMatches.map((m) => `
                 <tr class="${m.match_id === state.matchesSelectedId ? "selected-row" : ""}" data-match-id="${m.match_id}">
                   <td class="fw-800 ${m.is_victory ? "text-green" : "text-red"}">${m.is_victory ? "WIN" : "LOSS"}</td>
                   <td style="max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(m.who_played)}">${m.stack_size >= 2 ? `(${m.stack_size}) ` : ""}${esc(m.who_played)}</td>
@@ -1453,9 +1649,29 @@ async function renderMatches(view) {
     analyticsCharts = anData.charts || {};
     const side = analyticsCharts.side_split || {};
     const extra = analyticsCharts.summary_extra || {};
-    const topHeroes = analyticsCharts.top_heroes || [];
+    const topHeroesRaw = analyticsCharts.top_heroes || [];
+    const topHeroes = sortList(topHeroesRaw, state.sort.topHeroes, {
+      games: (h) => h.games,
+      wr: (h) => h.wr,
+      imp: (h) => h.avg_imp,
+      kda: (h) => h.kda,
+    });
     const roleOverrides = anData.role_overrides || {};
-    const profiles = an.player_profiles || [];
+    const profiles = sortList(an.player_profiles || [], state.sort.playerProfiles, {
+      player_name: (p) => p.player_name,
+      role: (p) => p.main_position || p.main_role_label,
+      matches: (p) => p.matches,
+      win_rate: (p) => p.win_rate,
+      avg_imp: (p) => p.avg_imp,
+      avg_deaths: (p) => p.avg_deaths,
+      avg_kp_pct: (p) => p.avg_kp_pct,
+    });
+    const sortedFactors = sortList(hyp.rows || [], state.sort.factors, {
+      factor_name: (r) => r.factor_name,
+      effect: (r) => Math.abs(r.effect_value || 0),
+      confidence: (r) => r.confidence_pct || 0,
+      verdict: (r) => (r.status === "significant" ? 3 : r.status === "nominal" ? 2 : 1),
+    });
     if (!state.matchesSelectedPlayerSid || !profiles.some((p) => p.steam_account_id === state.matchesSelectedPlayerSid)) {
       state.matchesSelectedPlayerSid = profiles[0]?.steam_account_id || 0;
     }
@@ -1526,8 +1742,19 @@ async function renderMatches(view) {
       ${topHeroes.length ? `
         <div class="card" style="display:flex;flex-direction:column;gap:10px;">
           <div class="page-header">
-            <div class="section-title">Топ героев команды в выборке</div>
-            <span class="muted-label">Чаще всего пикались нашими игроками за выбранный период</span>
+            <div>
+              <div class="section-title">Топ героев команды в выборке</div>
+              <span class="muted-label">Чаще всего пикались нашими игроками за выбранный период</span>
+            </div>
+            <div class="filter-field">
+              <label class="muted-label" for="m-tophero-sort">Сортировка:</label>
+              <select id="m-tophero-sort" class="select-input">
+                <option value="games" ${state.sort.topHeroes.key === "games" ? "selected" : ""}>По играм ↓</option>
+                <option value="wr" ${state.sort.topHeroes.key === "wr" ? "selected" : ""}>По винрейту ↓</option>
+                <option value="imp" ${state.sort.topHeroes.key === "imp" ? "selected" : ""}>По IMP ↓</option>
+                <option value="kda" ${state.sort.topHeroes.key === "kda" ? "selected" : ""}>По KDA ↓</option>
+              </select>
+            </div>
           </div>
           <div class="grid-4">
             ${topHeroes.map((h) => `
@@ -1573,7 +1800,18 @@ async function renderMatches(view) {
           </div>
           <div class="data-table-wrap">
             <table class="data-table">
-              <thead><tr><th>Игрок</th><th>Роль (нормы)</th><th>Игры</th><th>WR %</th><th>IMP</th><th>Смерти</th><th>KP %</th><th>Главная точка роста</th></tr></thead>
+              <thead>
+                <tr>
+                  ${sortTh("playerProfiles", "player_name", "Игрок", "asc")}
+                  ${sortTh("playerProfiles", "role", "Роль (нормы)", "asc")}
+                  ${sortTh("playerProfiles", "matches", "Игры")}
+                  ${sortTh("playerProfiles", "win_rate", "WR %")}
+                  ${sortTh("playerProfiles", "avg_imp", "IMP")}
+                  ${sortTh("playerProfiles", "avg_deaths", "Смерти", "asc")}
+                  ${sortTh("playerProfiles", "avg_kp_pct", "KP %")}
+                  <th>Главная точка роста</th>
+                </tr>
+              </thead>
               <tbody>
                 ${profiles.map((p) => `
                   <tr class="${p.steam_account_id === selProf?.steam_account_id ? "selected-row" : ""}" data-an-player="${p.steam_account_id}">
@@ -1666,9 +1904,18 @@ async function renderMatches(view) {
           </div>` : ""}
         <div class="data-table-wrap">
           <table class="data-table">
-            <thead><tr><th>Что проверяем</th><th>Когда фактор есть / Поб.</th><th>Без фактора / Пор.</th><th>Влияние</th><th>Уверенность (p / q)</th><th>Вердикт</th></tr></thead>
+            <thead>
+              <tr>
+                ${sortTh("factors", "factor_name", "Что проверяем", "asc")}
+                <th>Когда фактор есть / Поб.</th>
+                <th>Без фактора / Пор.</th>
+                ${sortTh("factors", "effect", "Влияние")}
+                ${sortTh("factors", "confidence", "Уверенность (p / q)")}
+                ${sortTh("factors", "verdict", "Вердикт")}
+              </tr>
+            </thead>
             <tbody>
-              ${(hyp.rows || []).map((r) => `
+              ${sortedFactors.map((r) => `
                 <tr title="${esc(r.plain_explanation)}">
                   <td style="color:${r.status === "significant" ? "var(--text-strong)" : r.status === "nominal" ? "#fde68a" : "var(--muted)"}">${esc(r.factor_name)}</td>
                   <td>${esc(r.group_a_label)}</td>
@@ -1784,6 +2031,23 @@ async function renderMatches(view) {
   };
   bindMatchChart();
   if (analyticsCharts) wireRollingWrHover(view, analyticsCharts);
+  wireSortHeaders(view, "matchesList", () => renderMatches(view));
+  wireSortHeaders(view, "playerProfiles", () => renderMatches(view));
+  wireSortHeaders(view, "factors", () => renderMatches(view));
+  const bindScoreboardSort = () => {
+    wireSortHeaders(view, "scoreboard", () => {
+      const sb = view.querySelector("#match-scoreboard-wrap");
+      if (sb && detail) {
+        sb.outerHTML = buildMatchScoreboardHtml(detail);
+        bindScoreboardSort();
+      }
+    });
+  };
+  bindScoreboardSort();
+  view.querySelector("#m-tophero-sort")?.addEventListener("change", (e) => {
+    state.sort.topHeroes = { key: e.target.value, dir: "desc" };
+    renderMatches(view);
+  });
   view.querySelectorAll("[data-an-player]").forEach((tr) => {
     tr.addEventListener("click", (e) => {
       if (e.target.closest("select")) return;
@@ -1828,17 +2092,23 @@ async function renderDraft(view) {
     }
   }
 
+  const enemySlotsPayload = {};
+  for (let i = 0; i < 5; i++) {
+    if (Number(state.draftEnemies[i] || 0) > 0) enemySlotsPayload[i + 1] = Number(state.draftEnemies[i]);
+  }
   const evalRes = await api("/api/draft/evaluate", {
     method: "POST",
     body: JSON.stringify({
       game_mode: state.gameMode,
       ally_slots: state.draftAllies,
+      enemy_slots: enemySlotsPayload,
       enemy_hero_ids: state.draftEnemies.filter((x) => x > 0),
     }),
   });
   const ev = evalRes.empty ? null : evalRes.evaluation;
   const pred = evalRes.prediction;
   const perHeroBySlot = new Map((ev?.pick_reports || []).map((x) => [x.slot, x]));
+  const enemyBySlot = new Map((ev?.enemy_comparison?.enemy_picks || []).map((x) => [x.slot, x]));
 
   const playerOpts = (slot) => {
     const curSid = bySlot.get(slot)?.steam_account_id || 0;
@@ -1914,10 +2184,13 @@ async function renderDraft(view) {
       }).join("")}
     </div>
 
-    <!-- Enemy 5-Card Visual Strip (Honest 16:9 Portraits) -->
+    <!-- Enemy 5-Card Positional Board (Honest 16:9 Portraits + Roles & Threat) -->
     <div class="enemy-panel">
       <div class="page-header">
-        <span class="fw-800 text-red" style="font-size:13px;">Пик врага (5 слотов для расчёта контрпиков и P(Win))</span>
+        <div>
+          <span class="fw-800 text-red" style="font-size:13.5px;">Пик врага по позициям (Pos 1–5)</span>
+          ${ev?.enemy_comparison ? `<span class="badge" style="margin-left:8px;background:#1c2533;color:${ev.enemy_comparison.enemy_draft_score >= 68 ? "#ff7b7b" : ev.enemy_comparison.enemy_draft_score < 50 ? "#56e37a" : "#f0b429"};border:1px solid var(--border);">Сила драфта врага: ${ev.enemy_comparison.enemy_draft_score}/100 · ${esc(ev.enemy_comparison.enemy_draft_label)}</span>` : ""}
+        </div>
         <div class="toolbar-row">
           <button type="button" id="d-rand-enemies" class="btn btn-sm btn-rose">Рандом врагов</button>
           <button type="button" id="d-clear-enemies" class="btn btn-sm btn-ghost">Сброс врагов</button>
@@ -1925,22 +2198,38 @@ async function renderDraft(view) {
       </div>
       <div class="enemy-grid">
         ${[0, 1, 2, 3, 4].map((idx) => {
+          const slot = idx + 1;
+          const r = ROLE_META[slot];
           const ehid = Number(state.draftEnemies[idx] || 0);
           const eh = state.heroesById.get(ehid);
+          const ep = enemyBySlot.get(slot);
           return `
-            <div class="enemy-card">
-              <div class="enemy-portrait-wrap">
+            <div class="enemy-card" style="border-top:2px solid ${r.accent};">
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:10.5px;font-weight:800;color:${r.accent};">
+                <span>POS ${slot} · ${r.name}</span>
+                ${ep?.meta_tier ? `<span class="badge tier-${esc(ep.meta_tier)}" style="padding:1px 6px;font-size:10px;">${esc(ep.meta_tier)}</span>` : ""}
+              </div>
+              <div class="enemy-portrait-wrap ${ep?.role_fit_status === "terrible" ? "terrible" : ""}">
                 ${eh ? `
                   <img class="draft-portrait-img" src="${esc(eh.icon)}" alt="${esc(eh.label)}" />
                   <div class="draft-portrait-scrim"></div>
                   <div class="draft-portrait-caption">
                     <span class="draft-portrait-name" style="font-size:11.5px;">${esc(eh.label)}</span>
                   </div>
-                ` : `<div class="draft-portrait-empty" style="font-size:11px;">${ROLE_META[idx + 1].name}</div>`}
+                ` : `<div class="draft-portrait-empty" style="font-size:11px;">${r.name}</div>`}
               </div>
               <select class="select-input" data-enemy-idx="${idx}" style="width:100%;padding:5px 7px;font-size:12px;">
-                ${heroOptionsHtml(ehid, `— ${ROLE_META[idx + 1].name} —`)}
+                ${heroOptionsHtml(ehid, `— ${r.name} —`)}
               </select>
+              <div class="muted-label" style="font-size:11px;display:flex;flex-direction:column;gap:2px;">
+                ${ep ? `
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span>Мета ${ep.meta_wr ? ep.meta_wr.toFixed(1) + "%" : "—"}</span>
+                    ${ep.vs_our_avg !== null ? `<b style="color:${ep.vs_our_avg >= 1.0 ? "#ff7b7b" : ep.vs_our_avg <= -1.0 ? "#56e37a" : "#94a3b8"}">${ep.vs_our_avg >= 1.0 ? `Опасен +${ep.vs_our_avg.toFixed(1)}%` : ep.vs_our_avg <= -1.0 ? `Контрим ${Math.abs(ep.vs_our_avg).toFixed(1)}%` : "Ровно"}</b>` : ""}
+                  </div>
+                  ${ep.role_fit_status === "terrible" ? `<div class="text-green fw-700">Непрофильный (мейн ${esc(ep.main_role_name)})</div>` : ""}
+                ` : `<span>Слот врага свободен</span>`}
+              </div>
             </div>`;
         }).join("")}
       </div>
@@ -1975,31 +2264,88 @@ async function renderDraft(view) {
         </div>
       </div>` : ""}
 
-    <!-- Vs Matchup Card -->
-    ${ev?.enemy_comparison ? `
-      <div class="card" style="display:flex;flex-direction:column;gap:8px;">
+    <!-- Vs Matchup Card (Positional Lanes + Enemy Synergies/Antisynergies + Good vs Bad) -->
+    ${ev?.enemy_comparison ? (() => {
+      const ec = ev.enemy_comparison;
+      return `
+      <div class="card" style="display:flex;flex-direction:column;gap:12px;">
         <div class="page-header">
-          <div class="section-title">Противостояние драфтов (Мы vs Враги)</div>
-          <span class="badge" style="background:${ev.enemy_comparison.matchup_score >= 55 ? "#133624" : ev.enemy_comparison.matchup_score < 45 ? "#3b171b" : "#332810"};color:${ev.enemy_comparison.matchup_score >= 55 ? "#56e37a" : ev.enemy_comparison.matchup_score < 45 ? "#ff7b7b" : "#f0b429"};padding:4px 10px;">
-            ${ev.enemy_comparison.matchup_score}/100 · ${esc(ev.enemy_comparison.verdict_label)}
-          </span>
+          <div>
+            <div class="section-title">Противостояние драфтов (Мы vs Враги)</div>
+            ${ec.tactical_summary ? `<div class="muted-label">${esc(ec.tactical_summary)}</div>` : ""}
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <span class="badge" style="background:#182433;color:#e6edf3;border:1px solid var(--border);padding:4px 10px;">
+              Мы ${ev.pure_draft_score}/100 vs Враг ${ec.enemy_draft_score}/100
+            </span>
+            <span class="badge" style="background:${ec.matchup_score >= 58 ? "#133624" : ec.matchup_score < 46 ? "#3b171b" : "#332810"};color:${ec.matchup_score >= 58 ? "#56e37a" : ec.matchup_score < 46 ? "#ff7b7b" : "#f0b429"};padding:4px 10px;">
+              Матчап ${ec.matchup_score}/100 · ${esc(ec.verdict_label)}
+            </span>
+          </div>
         </div>
-        ${ev.enemy_comparison.tactical_summary ? `<div class="muted-label">${esc(ev.enemy_comparison.tactical_summary)}</div>` : ""}
-        ${ev.enemy_comparison.stage_deltas?.length ? `
+
+        ${ec.lane_matchups?.length ? `
+          <div>
+            <div class="fw-700" style="font-size:12px;margin-bottom:6px;">Полейновый матчап (с учётом позиций 1–5)</div>
+            <div class="grid-3">
+              ${ec.lane_matchups.map((lm) => `
+                <div class="chip" style="border-left:3px solid ${lm.verdict_level === "good" ? "#2ea043" : lm.verdict_level === "bad" ? "#dc3545" : "#475569"};display:flex;flex-direction:column;gap:4px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                    <span class="fw-700" style="font-size:12px;">${esc(lm.lane_label.split(" (")[0])}</span>
+                    <span class="badge" style="background:${lm.verdict_level === "good" ? "#133624" : lm.verdict_level === "bad" ? "#3b171b" : "#212a36"};color:${lm.verdict_level === "good" ? "#56e37a" : lm.verdict_level === "bad" ? "#ff7b7b" : "#cbd5e1"};">${esc(lm.verdict_label)}</span>
+                  </div>
+                  <div style="font-size:11.5px;">
+                    <span class="text-green fw-700">${esc(lm.our_heroes.join(" + "))}</span>
+                    <span class="muted-label"> vs </span>
+                    <span class="text-red fw-700">${esc(lm.enemy_heroes.join(" + "))}</span>
+                  </div>
+                  <div class="muted-label" style="font-size:11px;">
+                    ${lm.avg_vs_pct !== null ? `STRATZ vs: ${lm.avg_vs_pct >= 0 ? "+" : ""}${lm.avg_vs_pct.toFixed(1)}% · ` : ""}Лейнинг: ${lm.laning_delta >= 0 ? "+" : ""}${lm.laning_delta}
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          </div>` : ""}
+
+        ${ec.stage_deltas?.length ? `
           <div class="grid-5">
-            ${ev.enemy_comparison.stage_deltas.map(([stageLabel, ourScore, enemyScore, diff]) => `
+            ${ec.stage_deltas.map(([stageLabel, ourScore, enemyScore, diff]) => `
               <div class="chip" style="padding:7px 10px;">
                 <div class="muted-label">${esc(stageLabel)}</div>
                 <div class="fw-800" style="color:${diff >= 4 ? "#56e37a" : diff <= -4 ? "#ff7b7b" : "var(--text-strong)"}">${ourScore} vs ${enemyScore} (${diff >= 0 ? "+" : ""}${diff})</div>
               </div>
             `).join("")}
           </div>` : ""}
-        ${(ev.enemy_comparison.best_matchups?.length || ev.enemy_comparison.worst_matchups?.length) ? `
-          <div style="display:flex;flex-wrap:wrap;gap:8px;font-size:11.5px;">
-            ${(ev.enemy_comparison.best_matchups || []).map((m) => `<span class="badge" style="background:#133624;color:#56e37a;padding:3px 8px;">${esc(m)}</span>`).join("")}
-            ${(ev.enemy_comparison.worst_matchups || []).map((m) => `<span class="badge" style="background:#3b171b;color:#ff7b7b;padding:3px 8px;">${esc(m)}</span>`).join("")}
-          </div>` : ""}
-      </div>` : ""}
+
+        <div class="grid-2">
+          <div class="takeaway-good" style="display:flex;flex-direction:column;gap:5px;">
+            <div class="fw-800 text-green" style="font-size:12.5px;">Против чего наш драфт ХОРОШ</div>
+            ${ec.good_against_enemy?.length
+              ? ec.good_against_enemy.map((x) => `<div style="font-size:12px;">+ ${esc(x)}</div>`).join("")
+              : `<div class="muted-label">Выраженного перевеса не найдено — игра решается исполнением.</div>`}
+          </div>
+          <div class="takeaway-danger" style="display:flex;flex-direction:column;gap:5px;">
+            <div class="fw-800 text-red" style="font-size:12.5px;">Чем опасен драфт врага (наши риски)</div>
+            ${ec.bad_against_enemy?.length
+              ? ec.bad_against_enemy.map((x) => `<div style="font-size:12px;">− ${esc(x)}</div>`).join("")
+              : `<div class="muted-label">Критических контрпиков и угроз со стороны врага не выявлено.</div>`}
+          </div>
+        </div>
+
+        <div class="chip" style="display:flex;flex-direction:column;gap:8px;">
+          <div class="page-header">
+            <span class="fw-700" style="font-size:12.5px;">Профиль драфта врага</span>
+            <span class="muted-label">Роли ${ec.enemy_role_fit_score}/100 · Синергия ${ec.enemy_synergy_score}/100 · Мета ${ec.enemy_meta_score}/100 · Рошан: ${esc(ec.enemy_roshan_label)} (${ec.enemy_roshan_score}/100)</span>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;font-size:11.5px;">
+            ${(ec.enemy_synergies || []).map((s) => `<span class="badge" style="background:#3b171b;color:#ff7b7b;padding:3px 8px;">Синергия врага: ${esc(s)}</span>`).join("")}
+            ${(ec.enemy_antisynergies || []).map((s) => `<span class="badge" style="background:#133624;color:#56e37a;padding:3px 8px;">Антисинергия врага: ${esc(s)}</span>`).join("")}
+            ${(ec.best_matchups || []).map((m) => `<span class="badge" style="background:#12291c;color:#56e37a;border:1px solid #24663c;padding:3px 8px;">${esc(m)}</span>`).join("")}
+            ${(ec.worst_matchups || []).map((m) => `<span class="badge" style="background:#2a1419;color:#ff7b7b;border:1px solid #7d2833;padding:3px 8px;">${esc(m)}</span>`).join("")}
+          </div>
+        </div>
+      </div>`;
+    })() : ""}
 
     <!-- Main Evaluation Card -->
     ${ev ? `
@@ -2047,6 +2393,11 @@ async function renderDraft(view) {
             <span class="badge" style="background:#1c2736;color:#9fb0c7;border:1px solid var(--border);">Без учёта пула: ${ev.pure_draft_score}/100</span>
           </div>
           ${ev.pros?.length ? `<div><div class="fw-700 text-green" style="font-size:12px;margin-bottom:4px;">Сильные стороны</div>${ev.pros.map((x) => `<div style="font-size:12px;margin-bottom:3px;">+ ${esc(x)}</div>`).join("")}</div>` : ""}
+          ${(ev.our_synergies?.length || ev.our_antisynergies?.length) ? `
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:2px;">
+              ${(ev.our_synergies || []).map((s) => `<span class="badge" style="background:#133624;color:#56e37a;padding:3px 8px;">Синергия: ${esc(s)}</span>`).join("")}
+              ${(ev.our_antisynergies || []).map((s) => `<span class="badge" style="background:#3b171b;color:#ff7b7b;padding:3px 8px;">Антисинергия: ${esc(s)}</span>`).join("")}
+            </div>` : ""}
           ${ev.warnings?.length ? `<div><div class="fw-700 text-gold" style="font-size:12px;margin-bottom:4px;">Обратить внимание</div>${ev.warnings.map((x) => `<div style="font-size:12px;color:#fde68a;margin-bottom:3px;">! ${esc(x)}</div>`).join("")}</div>` : ""}
           ${ev.cons?.length ? `<div><div class="fw-700 text-red" style="font-size:12px;margin-bottom:4px;">Риски и слабые места</div>${ev.cons.map((x) => `<div style="font-size:12px;color:#fca5a5;margin-bottom:3px;">− ${esc(x)}</div>`).join("")}</div>` : ""}
         </div>

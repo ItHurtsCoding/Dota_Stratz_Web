@@ -460,6 +460,28 @@ body {
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
+.data-table th.sortable-th {
+  cursor: pointer;
+  user-select: none;
+  transition: color 0.12s, background 0.12s;
+}
+.data-table th.sortable-th:hover {
+  color: var(--text-strong);
+  background: var(--hover);
+}
+.data-table th.sort-active {
+  color: var(--gold);
+}
+.sort-arrow {
+  display: inline-block;
+  margin-left: 5px;
+  font-size: 10.5px;
+  opacity: 0.42;
+}
+.data-table th.sort-active .sort-arrow {
+  opacity: 1;
+  color: var(--gold);
+}
 .data-table td {
   padding: 9px 12px;
   border-bottom: 1px solid var(--border-soft);

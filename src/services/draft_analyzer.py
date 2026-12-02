@@ -129,6 +129,34 @@ class DraftStageStat:
 
 
 @dataclass
+class EnemyPickReport:
+    slot: int
+    role_name: str
+    hero_id: int
+    hero_name: str
+    hero_internal_name: str
+    role_fit_status: str = "good"     # good (>=10%) | terrible (<10%) | unknown
+    role_share_pct: float | None = None
+    main_role_name: str = ""
+    meta_wr: float | None = None
+    meta_tier: str = ""
+    vs_our_avg: float | None = None   # > 0 => герой врага опасен против нашего пика; < 0 => мы его контрим
+
+
+@dataclass
+class LaneMatchupReport:
+    lane_key: str                     # easy | mid | hard
+    lane_label: str
+    our_heroes: list[str] = field(default_factory=list)
+    enemy_heroes: list[str] = field(default_factory=list)
+    avg_vs_pct: float | None = None
+    laning_delta: int = 0
+    score: int = 50                   # 0..100 (50 = ровно, >56 = наш перевес, <44 = перевес врага)
+    verdict_label: str = "Ровная линия"
+    verdict_level: str = "normal"     # good | normal | bad
+
+
+@dataclass
 class EnemyDraftComparison:
     enemy_names: list[str]
     verdict_label: str              # Перевес в матчапе / Ровный матчап / Тяжёлый матчап
@@ -141,6 +169,23 @@ class EnemyDraftComparison:
     worst_matchups: list[str] = field(default_factory=list)  # Напр. "Puck < Silencer (-3.2%)"
     stage_deltas: list[tuple[str, int, int, int]] = field(default_factory=list)  # (label, our, enemy, delta)
     tactical_summary: str = ""
+    # Позиционный разбор драфта врагов (роли, синергии, антисинергии, линии, Рошан)
+    enemy_picks: list[EnemyPickReport] = field(default_factory=list)
+    enemy_draft_score: int = 50
+    enemy_draft_label: str = "Нормальный"
+    enemy_draft_level: str = "normal"
+    enemy_role_fit_score: int = 75
+    enemy_synergy_score: int = 55
+    enemy_meta_score: int = 50
+    enemy_roshan_score: int = 50
+    enemy_roshan_label: str = ""
+    enemy_synergies: list[str] = field(default_factory=list)
+    enemy_antisynergies: list[str] = field(default_factory=list)
+    enemy_strengths: list[str] = field(default_factory=list)
+    enemy_weaknesses: list[str] = field(default_factory=list)
+    lane_matchups: list[LaneMatchupReport] = field(default_factory=list)
+    good_against_enemy: list[str] = field(default_factory=list)
+    bad_against_enemy: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -157,6 +202,8 @@ class DraftEvaluation:
     warnings: list[str] = field(default_factory=list)
     cons: list[str] = field(default_factory=list)
     meta_notes: list[str] = field(default_factory=list)
+    our_synergies: list[str] = field(default_factory=list)
+    our_antisynergies: list[str] = field(default_factory=list)
     stage_stats: list[DraftStageStat] = field(default_factory=list)
     stage_summary: str = ""
     roshan_score: int = 0              # 0..100 — потенциал убийства Рошана
@@ -178,6 +225,7 @@ def evaluate_team_draft(
     game_mode: str = "ALL_PICK_RANKED",
     bracket_basic: str = "DIVINE_IMMORTAL",
     enemy_hero_ids: list[int] | None = None,
+    enemy_slots: dict[int, int] | None = None,
 ) -> DraftEvaluation:
     """
     Оценивает выбранный драфт из 5 героев команды:
@@ -191,8 +239,22 @@ def evaluate_team_draft(
     heroes_by_id = {h.hero_id: h for h in db.get_heroes()}
     picked_ids = [s.hero.hero_id for s in slots]
     picked_set = set(picked_ids)
-    clean_enemies = [int(h) for h in (enemy_hero_ids or []) if int(h) > 0 and int(h) in heroes_by_id]
-    clean_enemies = list(dict.fromkeys(clean_enemies))
+
+    # Позиционная привязка врагов: {1..5: hero_id}
+    enemy_slot_map: dict[int, int] = {}
+    if enemy_slots:
+        for sl in range(1, 6):
+            eh = int(enemy_slots.get(sl) or enemy_slots.get(str(sl)) or 0)
+            if eh > 0 and eh in heroes_by_id:
+                enemy_slot_map[sl] = eh
+    if not enemy_slot_map and enemy_hero_ids:
+        sl_i = 1
+        for raw_h in enemy_hero_ids:
+            eh = int(raw_h or 0)
+            if eh > 0 and eh in heroes_by_id and sl_i <= 5:
+                enemy_slot_map[sl_i] = eh
+                sl_i += 1
+    clean_enemies = list(dict.fromkeys(enemy_slot_map.values()))
 
     # 1. Подгружаем кэшированные синергии/контрпики (with/vs) для наших и вражеских героев
     all_mu_ids = list(dict.fromkeys(picked_ids + clean_enemies))
@@ -636,6 +698,14 @@ def evaluate_team_draft(
     if role_fit_score >= 82 and terrible_role_count == 0:
         pros.append("Все 5 героев стоят на своих профильных позициях — нет просадок по ролям.")
 
+    our_synergies = [
+        f"{a} + {b} ({val:+.1f}%)"
+        for a, b, val in sorted([x for x in pair_synergies if x[2] >= 1.5], key=lambda x: x[2], reverse=True)[:5]
+    ]
+    our_antisynergies = [
+        f"{a} + {b} ({val:+.1f}%)"
+        for a, b, val in sorted([x for x in pair_synergies if x[2] <= -1.5], key=lambda x: x[2])[:4]
+    ]
     if pair_synergies:
         best_pairs = sorted([x for x in pair_synergies if x[2] > 3.5], key=lambda x: x[2], reverse=True)[:3]
         if best_pairs:
@@ -658,50 +728,262 @@ def evaluate_team_draft(
     if not meta_notes:
         meta_notes.append("По текущей мете пик нейтральный.")
 
-    # 6.5. Прямое противостояние «Наш драфт vs Пик врага» (если выбраны герои противника)
+    # 6.5. Прямое противостояние «Наш драфт vs Пик врага» + позиционная оценка драфта врагов
     enemy_comparison: EnemyDraftComparison | None = None
     enemy_score_adj = 0.0
-    if clean_enemies:
-        enemy_names = [heroes_by_id[eid].label for eid in clean_enemies]
+    if enemy_slot_map:
+        enemy_slot_items = sorted(enemy_slot_map.items())  # [(slot, hid), ...]
+        enemy_names = [heroes_by_id[eid].label for _sl, eid in enemy_slot_items]
+
+        def _direct_vs(ally_hid: int, enemy_hid: int) -> float | None:
+            vals: list[float] = []
+            mu_a = matchups.get(ally_hid)
+            if mu_a:
+                rec1 = next((x for x in mu_a.get("vs") or [] if x.get("hero_id") == enemy_hid), None)
+                if rec1 and int(rec1.get("match_count") or 0) >= 40:
+                    vals.append(float(rec1.get("synergy") or 0.0))
+            mu_e = matchups.get(enemy_hid)
+            if mu_e:
+                rec2 = next((x for x in mu_e.get("vs") or [] if x.get("hero_id") == ally_hid), None)
+                if rec2 and int(rec2.get("match_count") or 0) >= 40:
+                    vals.append(-float(rec2.get("synergy") or 0.0))
+            return round(sum(vals) / len(vals), 2) if vals else None
+
+        # A. Все пары Наш герой vs Враг
         vs_pairs: list[tuple[str, str, float]] = []
+        vs_by_enemy: dict[int, list[float]] = {eid: [] for eid in clean_enemies}
         total_pairs = len(slots) * len(clean_enemies)
         for s in slots:
             h_ally = s.hero
-            mu_a = matchups.get(h_ally.hero_id)
             for eid in clean_enemies:
                 h_en = heroes_by_id[eid]
-                vals: list[float] = []
-                if mu_a:
-                    rec1 = next((x for x in mu_a.get("vs") or [] if x.get("hero_id") == eid), None)
-                    if rec1 and int(rec1.get("match_count") or 0) >= 40:
-                        vals.append(float(rec1.get("synergy") or 0.0))
-                mu_e = matchups.get(eid)
-                if mu_e:
-                    rec2 = next((x for x in mu_e.get("vs") or [] if x.get("hero_id") == h_ally.hero_id), None)
-                    if rec2 and int(rec2.get("match_count") or 0) >= 40:
-                        vals.append(-float(rec2.get("synergy") or 0.0))
-                if vals:
-                    vs_pairs.append((h_ally.label, h_en.label, round(sum(vals) / len(vals), 2)))
+                dv = _direct_vs(h_ally.hero_id, eid)
+                if dv is not None:
+                    vs_pairs.append((h_ally.label, h_en.label, dv))
+                    vs_by_enemy[eid].append(-dv)  # с точки зрения врага (+ => враг контрит нас)
 
         avg_vs = (sum(x[2] for x in vs_pairs) / len(vs_pairs)) if vs_pairs else None
         best_mu = [
             f"{a} > {e} ({v:+.1f}%)"
-            for a, e, v in sorted([x for x in vs_pairs if x[2] >= 1.2], key=lambda x: x[2], reverse=True)[:3]
+            for a, e, v in sorted([x for x in vs_pairs if x[2] >= 1.2], key=lambda x: x[2], reverse=True)[:4]
         ]
         worst_mu = [
             f"{a} < {e} ({v:+.1f}%)"
-            for a, e, v in sorted([x for x in vs_pairs if x[2] <= -1.6], key=lambda x: x[2])[:3]
+            for a, e, v in sorted([x for x in vs_pairs if x[2] <= -1.4], key=lambda x: x[2])[:4]
         ]
 
-        # Сравнение 5 стадий игры: Наша команда vs Враги (по слотам 1..len)
+        # B. Позиционная оценка вражеских героев (роли, мета, контр-угроза)
+        enemy_picks: list[EnemyPickReport] = []
+        en_role_pts: list[float] = []
+        en_meta_pts: list[float] = []
+        en_terrible_roles = 0
+        en_offrole_msgs: list[str] = []
+
+        for eslot, ehid in enemy_slot_items:
+            eh = heroes_by_id[ehid]
+            epos_id = f"POSITION_{eslot}"
+            erole_short = POS_SHORT_RU.get(epos_id, f"Pos {eslot}")
+            epos_counts = hero_pos_counts.get(ehid)
+            etot_g = sum(epos_counts.values()) if epos_counts else 0
+            erole_status = "unknown"
+            eshare: float | None = None
+            emain_short = erole_short
+
+            if etot_g >= 50 and epos_counts:
+                eslot_g = epos_counts.get(epos_id, 0)
+                eshare = round((eslot_g / etot_g) * 100.0, 1)
+                emain_pos = max(epos_counts.items(), key=lambda kv: kv[1])[0]
+                emain_short = POS_SHORT_RU.get(emain_pos, emain_pos)
+                if eshare < 10.0:
+                    erole_status = "terrible"
+                    en_terrible_roles += 1
+                    en_role_pts.append(12.0 if eshare >= 3.0 else 5.0)
+                    en_offrole_msgs.append(f"{eh.label} не на своей роли ({erole_short}, доля {eshare:.0f}%, мейн {emain_short})")
+                elif eshare >= 35.0:
+                    erole_status = "good"
+                    en_role_pts.append(96.0)
+                else:
+                    erole_status = "good"
+                    en_role_pts.append(80.0)
+            elif ehid in FALLBACK_MAIN_POS:
+                allowed = FALLBACK_MAIN_POS[ehid]
+                first_p = sorted(allowed)[0]
+                emain_short = POS_SHORT_RU.get(first_p, first_p)
+                if epos_id not in allowed:
+                    erole_status = "terrible"
+                    en_terrible_roles += 1
+                    en_role_pts.append(8.0)
+                    en_offrole_msgs.append(f"{eh.label} не на своей роли ({erole_short}, мейн {emain_short})")
+                else:
+                    erole_status = "good"
+                    en_role_pts.append(88.0)
+            else:
+                en_role_pts.append(72.0)
+
+            erm = role_meta_lookup.get((ehid, epos_id))
+            egm = gen_meta.get(ehid)
+            em_wr: float | None = None
+            em_tier = ""
+            if erm is not None and erole_status != "terrible":
+                em_wr = float(getattr(erm, "win_rate", 50.0))
+                em_tier = str(getattr(erm, "tier", ""))
+                en_meta_pts.append(float(getattr(erm, "rating", 50)))
+            elif erole_status == "terrible":
+                em_wr = float(getattr(erm, "win_rate", 45.0)) if erm is not None else None
+                en_meta_pts.append(18.0)
+            elif egm is not None:
+                em_wr = float(egm.win_rate)
+                en_meta_pts.append(max(15.0, min(95.0, 52.0 + (em_wr - 50.0) * 6.5)))
+            else:
+                en_meta_pts.append(50.0)
+
+            evs_list = vs_by_enemy.get(ehid) or []
+            evs_avg = round(sum(evs_list) / len(evs_list), 2) if evs_list else None
+            enemy_picks.append(
+                EnemyPickReport(
+                    slot=eslot,
+                    role_name=erole_short,
+                    hero_id=ehid,
+                    hero_name=eh.label,
+                    hero_internal_name=eh.name,
+                    role_fit_status=erole_status,
+                    role_share_pct=eshare,
+                    main_role_name=emain_short,
+                    meta_wr=em_wr,
+                    meta_tier=em_tier,
+                    vs_our_avg=evs_avg,
+                )
+            )
+
+        # C. Внутренняя синергия и антисинергия врагов (STRATZ with) + баланс их композиции
+        en_pair_syns: list[tuple[str, str, float]] = []
+        for i in range(len(clean_enemies)):
+            for j in range(i + 1, len(clean_enemies)):
+                eh1, eh2 = clean_enemies[i], clean_enemies[j]
+                sv: list[float] = []
+                mu1 = matchups.get(eh1)
+                if mu1:
+                    rec = next((x for x in mu1.get("with") or [] if x.get("hero_id") == eh2), None)
+                    if rec and int(rec.get("match_count") or 0) >= 50:
+                        sv.append(float(rec.get("synergy") or 0.0))
+                mu2 = matchups.get(eh2)
+                if mu2:
+                    rec = next((x for x in mu2.get("with") or [] if x.get("hero_id") == eh1), None)
+                    if rec and int(rec.get("match_count") or 0) >= 50:
+                        sv.append(float(rec.get("synergy") or 0.0))
+                if sv:
+                    en_pair_syns.append((heroes_by_id[eh1].label, heroes_by_id[eh2].label, round(sum(sv) / len(sv), 2)))
+
+        enemy_synergies = [
+            f"{a} + {b} ({v:+.1f}%)"
+            for a, b, v in sorted([x for x in en_pair_syns if x[2] >= 1.5], key=lambda x: x[2], reverse=True)[:4]
+        ]
+        enemy_antisynergies = [
+            f"{a} + {b} ({v:+.1f}%)"
+            for a, b, v in sorted([x for x in en_pair_syns if x[2] <= -1.5], key=lambda x: x[2])[:4]
+        ]
+
+        if en_pair_syns:
+            en_avg_syn = sum(x[2] for x in en_pair_syns) / len(en_pair_syns)
+            en_pair_sc = max(25.0, min(98.0, 56.0 + en_avg_syn * 13.0))
+        else:
+            en_pair_sc = 54.0
+
+        en_front = sum(1 for h in clean_enemies if h in FRONTLINE_HERO_IDS)
+        en_ctrl = sum(1 for h in clean_enemies if h in CONTROL_HERO_IDS)
+        en_save = sum(1 for h in clean_enemies if h in SAVE_TEAMFIGHT_HERO_IDS)
+        en_push = sum(get_hero_push_tier(h) for h in clean_enemies)
+        en_comp_sc = 55.0
+        en_comp_sc += 12.0 if en_ctrl >= 3 else (5.0 if en_ctrl == 2 else -14.0)
+        en_comp_sc += 9.0 if en_front >= 1 else -12.0
+        en_comp_sc += 9.0 if en_push >= 3 else (3.0 if en_push >= 1 else -9.0)
+        en_comp_sc += 6.0 if en_save >= 2 else 0.0
+        en_comp_sc = max(18.0, min(98.0, en_comp_sc))
+
+        enemy_role_fit_score = max(10, int(round(sum(en_role_pts) / max(1, len(en_role_pts)) - en_terrible_roles * 12)))
+        enemy_synergy_score = int(round(en_pair_sc * 0.48 + en_comp_sc * 0.52))
+        enemy_meta_score = int(round(sum(en_meta_pts) / max(1, len(en_meta_pts))))
+        enemy_draft_score = int(round(enemy_role_fit_score * 0.385 + enemy_synergy_score * 0.385 + enemy_meta_score * 0.23))
+        if en_terrible_roles >= 1:
+            enemy_draft_score = min(enemy_draft_score, 54 if en_terrible_roles == 1 else 36)
+        enemy_draft_score = max(10, min(98, enemy_draft_score))
+        enemy_draft_label = "Сильный драфт" if enemy_draft_score >= 68 else ("Нормальный" if enemy_draft_score >= 50 else "Слабый драфт")
+        enemy_draft_level = "bad" if enemy_draft_score >= 68 else ("normal" if enemy_draft_score >= 50 else "good")
+
+        # Вражеский Рошан
+        en_rosh_pts = sum(30 if get_hero_roshan_tier(h) == 2 else (14 if get_hero_roshan_tier(h) == 1 else 0) for h in clean_enemies)
+        enemy_roshan_score = max(20, min(98, 28 + en_rosh_pts))
+        enemy_roshan_label = "Очень быстрый" if enemy_roshan_score >= 82 else ("Хороший" if enemy_roshan_score >= 64 else ("Средний" if enemy_roshan_score >= 46 else "Слабый"))
+
+        enemy_strengths: list[str] = []
+        enemy_weaknesses: list[str] = []
+        if enemy_synergies:
+            enemy_strengths.append("Сильные связки врага: " + ", ".join(enemy_synergies[:2]))
+        if en_ctrl >= 3:
+            enemy_strengths.append(f"Много контроля ({en_ctrl} героев со станами) — опасно подставляться")
+        if en_save >= 2:
+            enemy_strengths.append(f"Сильный тимфайт / сейв ({en_save} героев)")
+        if enemy_roshan_score >= 72:
+            enemy_strengths.append(f"Быстрый Рошан у врага ({enemy_roshan_score}/100) — нужен контроль рошпита")
+        if enemy_antisynergies:
+            enemy_weaknesses.append("Антисинергии врага: " + ", ".join(enemy_antisynergies[:2]))
+        if en_offrole_msgs:
+            enemy_weaknesses.append("Пик не на роль: " + "; ".join(en_offrole_msgs[:2]))
+        if en_ctrl <= 1 and len(clean_enemies) >= 4:
+            enemy_weaknesses.append(f"У врага почти нет контроля ({en_ctrl} стан) — можно смело играть агрессивно/мобильно")
+        if en_front == 0 and len(clean_enemies) >= 4:
+            enemy_weaknesses.append("У врага нет фронтлайна — их легко взрывать первым фокусом")
+        if en_push == 0 and len(clean_enemies) >= 4:
+            enemy_weaknesses.append("У врага слабый пуш вышек — они плохо заходят на хайграунд")
+
+        # D. Полейновый разбор: Easy (наши 1+5 vs враги 3+4), Mid (2 vs 2), Hard (наши 3+4 vs враги 1+5)
+        ally_by_slot = {s.slot: s.hero for s in slots}
+        lane_defs = [
+            ("easy", "Easy Lane (наши 1+5 vs враги 3+4)", [1, 5], [3, 4]),
+            ("mid", "Mid Lane (наш 2 vs враг 2)", [2], [2]),
+            ("hard", "Hard Lane (наши 3+4 vs враги 1+5)", [3, 4], [1, 5]),
+        ]
+        lane_matchups: list[LaneMatchupReport] = []
+        for lkey, llabel, our_sl, en_sl in lane_defs:
+            o_hs = [ally_by_slot[s] for s in our_sl if s in ally_by_slot]
+            e_hs = [heroes_by_id[enemy_slot_map[s]] for s in en_sl if s in enemy_slot_map]
+            if not o_hs or not e_hs:
+                continue
+            l_vs = [v for oh in o_hs for eh in e_hs if (v := _direct_vs(oh.hero_id, eh.hero_id)) is not None]
+            l_vs_avg = round(sum(l_vs) / len(l_vs), 2) if l_vs else None
+            o_laning = sum(get_hero_stage_curve(h.hero_id)[0] for h in o_hs) / len(o_hs)
+            e_laning = sum(get_hero_stage_curve(h.hero_id)[0] for h in e_hs) / len(e_hs)
+            l_delta = int(round(o_laning - e_laning))
+            l_sc = max(15, min(92, int(round(50.0 + (l_vs_avg or 0.0) * 6.5 + l_delta * 0.85))))
+            if l_sc >= 57:
+                lv_lbl, lv_lvl = "Наш перевес", "good"
+            elif l_sc <= 43:
+                lv_lbl, lv_lvl = "Перевес врага", "bad"
+            else:
+                lv_lbl, lv_lvl = "Ровная линия", "normal"
+            lane_matchups.append(
+                LaneMatchupReport(
+                    lane_key=lkey,
+                    lane_label=llabel,
+                    our_heroes=[h.label for h in o_hs],
+                    enemy_heroes=[h.label for h in e_hs],
+                    avg_vs_pct=l_vs_avg,
+                    laning_delta=l_delta,
+                    score=l_sc,
+                    verdict_label=lv_lbl,
+                    verdict_level=lv_lvl,
+                )
+            )
+
+        # E. Сравнение 5 стадий игры: Наша команда vs Враги (строго по реальным позициям врага!)
         stage_deltas: list[tuple[str, int, int, int]] = []
         if stage_stats:
             for idx, st in enumerate(stage_stats):
                 sw = STAGE_SLOT_WEIGHTS[idx]
                 ew_sum = 0.0
                 ew_tot = 0.0
-                for e_idx, eid in enumerate(clean_enemies, start=1):
-                    w = sw.get(e_idx, 0.20)
+                for eslot, eid in enemy_slot_items:
+                    w = sw.get(eslot, 0.20)
                     ew_sum += get_hero_stage_curve(eid)[idx] * w
                     ew_tot += w
                 en_st = max(15, min(98, int(round(ew_sum / max(0.01, ew_tot)))))
@@ -711,7 +993,7 @@ def evaluate_team_draft(
         weaker_st = [f"{lbl} ({d:+d})" for lbl, _o, _e, d in stage_deltas if d <= -5]
         avg_stage_delta = (sum(d for _, _, _, d in stage_deltas) / len(stage_deltas)) if stage_deltas else 0.0
 
-        # Итоговый балл матчапа (учитывает и прямые STRATZ vs, и сравнение стадий)
+        # Итоговый балл матчапа (учитывает прямые STRATZ vs, стадии и разницу качества драфта)
         if avg_vs is not None:
             mu_sc = max(15, min(95, int(round(56.0 + avg_vs * 13.0 + avg_stage_delta * 0.45))))
             enemy_score_adj = max(-6.0, min(6.0, avg_vs * 3.0))
@@ -725,11 +1007,34 @@ def evaluate_team_draft(
         else:
             e_verdict, e_level = "Тяжёлый матчап", "bad"
 
+        # Итоговые списки: «Против чего наш драфт ХОРОШ» и «Против чего наш драфт УЯЗВИМ»
+        good_against_enemy: list[str] = []
+        bad_against_enemy: list[str] = []
+        if best_mu:
+            good_against_enemy.append("Сильные контрпики: " + ", ".join(best_mu[:3]))
+        win_lanes = [lm.lane_label.split(" (")[0] for lm in lane_matchups if lm.verdict_level == "good"]
+        if win_lanes:
+            good_against_enemy.append("Ожидаемый перевес на линиях: " + ", ".join(win_lanes))
+        if stronger_st:
+            good_against_enemy.append("Наш пик сильнее по стадиям: " + ", ".join(stronger_st[:2]))
+        for ew in enemy_weaknesses[:2]:
+            good_against_enemy.append(ew)
+
+        if worst_mu:
+            bad_against_enemy.append("Опасные вражеские контрпики: " + ", ".join(worst_mu[:3]))
+        lose_lanes = [lm.lane_label.split(" (")[0] for lm in lane_matchups if lm.verdict_level == "bad"]
+        if lose_lanes:
+            bad_against_enemy.append("Тяжёлые линии против врага: " + ", ".join(lose_lanes))
+        if weaker_st:
+            bad_against_enemy.append("Враги сильнее по стадиям: " + ", ".join(weaker_st[:2]))
+        for es in enemy_strengths[:2]:
+            bad_against_enemy.append(es)
+
         tac_parts: list[str] = []
         if avg_vs is not None:
             tac_parts.append(f"Перевес по STRATZ vs: {avg_vs:+.2f}% ({len(vs_pairs)}/{total_pairs} пар)")
         else:
-            tac_parts.append("Нажмите «Загрузить синергии» для точных % контрпиков STRATZ")
+            tac_parts.append("Нажмите «Загрузить синергии» для точных % контрпиков и связок STRATZ")
         if stronger_st:
             tac_parts.append("Мы сильнее: " + ", ".join(stronger_st[:2]))
         if weaker_st:
@@ -748,6 +1053,22 @@ def evaluate_team_draft(
             worst_matchups=worst_mu,
             stage_deltas=stage_deltas,
             tactical_summary=tactical_summary,
+            enemy_picks=enemy_picks,
+            enemy_draft_score=enemy_draft_score,
+            enemy_draft_label=enemy_draft_label,
+            enemy_draft_level=enemy_draft_level,
+            enemy_role_fit_score=enemy_role_fit_score,
+            enemy_synergy_score=enemy_synergy_score,
+            enemy_meta_score=enemy_meta_score,
+            enemy_roshan_score=enemy_roshan_score,
+            enemy_roshan_label=enemy_roshan_label,
+            enemy_synergies=enemy_synergies,
+            enemy_antisynergies=enemy_antisynergies,
+            enemy_strengths=enemy_strengths,
+            enemy_weaknesses=enemy_weaknesses,
+            lane_matchups=lane_matchups,
+            good_against_enemy=good_against_enemy,
+            bad_against_enemy=bad_against_enemy,
         )
 
     # 7. Итоговый взвешенный балл:
@@ -839,6 +1160,8 @@ def evaluate_team_draft(
         warnings=warnings,
         cons=cons,
         meta_notes=meta_notes,
+        our_synergies=our_synergies,
+        our_antisynergies=our_antisynergies,
         stage_stats=stage_stats,
         stage_summary=stage_summary,
         roshan_score=roshan_score,

@@ -133,7 +133,8 @@ class MemberHeroBody(BaseModel):
 
 class DraftEvaluateBody(BaseModel):
     game_mode: str = "ALL_PICK_RANKED"
-    ally_slots: dict[int, int] = Field(default_factory=dict)  # {1: hero_id, ...}
+    ally_slots: dict[int, int] = Field(default_factory=dict)   # {1: hero_id, ...}
+    enemy_slots: dict[int, int] = Field(default_factory=dict)  # {1: hero_id, ...}
     enemy_hero_ids: list[int] = Field(default_factory=list)
 
 
@@ -1112,13 +1113,19 @@ def create_app(
         if not slot_inputs:
             return {"empty": True}
 
-        enemy_ids = [int(x) for x in body.enemy_hero_ids if int(x) > 0]
+        enemy_slot_map = {
+            slot: int(body.enemy_slots.get(slot) or body.enemy_slots.get(str(slot)) or 0)
+            for slot in range(1, 6)
+            if int(body.enemy_slots.get(slot) or body.enemy_slots.get(str(slot)) or 0) > 0
+        }
+        enemy_ids = list(enemy_slot_map.values()) if enemy_slot_map else [int(x) for x in body.enemy_hero_ids if int(x) > 0]
         ev = evaluate_team_draft(
             db=db,
             slots=slot_inputs,
             game_mode=body.game_mode,
             bracket_basic="DIVINE_IMMORTAL",
             enemy_hero_ids=enemy_ids,
+            enemy_slots=enemy_slot_map or None,
         )
         ml_pred = None
         if len(slot_inputs) >= 5:
@@ -1131,12 +1138,16 @@ def create_app(
             )
 
         ev_dict = dataclasses.asdict(ev)
-        # Добавляем URL иконок героев в pick_reports и good_against
+        # Добавляем URL иконок героев в pick_reports, good_against и enemy_picks
         for sp in ev_dict.get("pick_reports", []):
             h = heroes_by_id.get(sp["hero_id"])
             sp["hero_icon"] = hero_icon_url(h.name) if h else ""
             for cnt in sp.get("good_against", []):
                 cnt["hero_icon"] = hero_icon_url(cnt.get("hero_internal_name", ""))
+        if ev_dict.get("enemy_comparison"):
+            for ep in ev_dict["enemy_comparison"].get("enemy_picks", []):
+                h = heroes_by_id.get(ep["hero_id"])
+                ep["hero_icon"] = hero_icon_url(h.name) if h else ""
 
         return {
             "empty": False,
