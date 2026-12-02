@@ -369,7 +369,8 @@ def create_app(
             }
 
         summaries = db.get_team_summaries(game_mode=game_mode)
-        avg_medal, avg_mmr, spread = compute_average_team_rank([s.season_rank for s in summaries])
+        active_summaries = [s for s in summaries if 1 <= s.slot <= 5]
+        avg_medal, avg_mmr, spread = compute_average_team_rank([s.season_rank for s in active_summaries])
 
         recent_team = all_matches[:10]
         recent_wins = sum(1 for m in recent_team if m.is_victory)
@@ -668,6 +669,22 @@ def create_app(
             "rows": rows,
         }
 
+    def _maybe_autosync_active_player(steam_account_id: int, slot: int, game_mode: str = "ALL_PICK_RANKED") -> bool:
+        """
+        Подгружает статистику игрока из STRATZ только когда он попадает в активный состав (POS 1–5)
+        и у него ещё нет кэшированных данных в локальной БД. Для запаса (slot=0) ничего не грузит.
+        """
+        if not (1 <= int(slot) <= 5) or not get_stratz_token():
+            return False
+        existing = db.get_player_hero_stats(steam_account_id, game_mode=game_mode, limit=1)
+        if existing:
+            return False
+        try:
+            rep = sync_service.sync_team(game_mode=game_mode, steam_account_ids=[steam_account_id])
+            return bool(rep.ok and rep.team_players_updated > 0)
+        except Exception:
+            return False
+
     @app.post("/api/team/member")
     def api_upsert_member(body: MemberUpsertBody, request: Request) -> dict[str, Any]:
         _require_admin(request)
@@ -686,13 +703,21 @@ def create_app(
             allow_reserve=(slot == 0),
             swap_if_occupied=True,
         )
-        return {"ok": True, "steam_account_id": sid32, "steam_id64": str(steam_id32_to_64(sid32))}
+        synced = _maybe_autosync_active_player(sid32, slot)
+        return {
+            "ok": True,
+            "steam_account_id": sid32,
+            "steam_id64": str(steam_id32_to_64(sid32)),
+            "slot": slot,
+            "synced_player": synced,
+        }
 
     @app.patch("/api/team/member/{steam_id}/slot")
     def api_set_member_slot(steam_id: int, body: MemberSlotBody, request: Request) -> dict[str, Any]:
         _require_admin(request)
         db.set_team_member_slot(steam_id, body.slot, swap=body.swap)
-        return {"ok": True}
+        synced = _maybe_autosync_active_player(steam_id, body.slot)
+        return {"ok": True, "slot": body.slot, "synced_player": synced}
 
     @app.patch("/api/team/member/{steam_id}/rename")
     def api_rename_member(steam_id: int, body: MemberRenameBody, request: Request) -> dict[str, Any]:

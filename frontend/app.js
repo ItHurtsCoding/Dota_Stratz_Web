@@ -661,15 +661,23 @@ async function renderTeam(view) {
     teamGetters
   );
 
+  const roster = state.bootstrap.roster || [];
+  const reserveList = data.reserve || [];
+  const teamPlayerOpts = (slot, curSid) => roster.map((m) => {
+    const tag = m.slot === slot ? m.custom_name : (m.slot ? `${m.custom_name} (POS ${m.slot})` : `${m.custom_name} (Запас)`);
+    return `<option value="${m.steam_account_id}" ${m.steam_account_id === curSid ? "selected" : ""}>${esc(tag)}</option>`;
+  }).join("") + `<option value="0" ${!curSid ? "selected" : ""}>— Свободный слот —</option>`;
+
   view.innerHTML = `
     <div class="page-header">
       <div>
         <div class="section-title">Команда и подбор героев</div>
-        <div class="muted-label">Связки и оценка учитывают выбранных героев команды и историю ваших матчей · Двойной клик по карточке — состав</div>
+        <div class="muted-label">В списке выбора может быть сколько угодно игроков — данные STRATZ подгружаются только для 5 активных слотов</div>
       </div>
       <div class="toolbar-row">
-        <button id="team-open-roster" class="btn">Состав команды (SteamID64)</button>
-        <button id="team-sync-btn" class="btn btn-primary">Обновить команду</button>
+        <button id="team-add-reserve" class="btn btn-cyan">+ Добавить в запас</button>
+        <button id="team-open-roster" class="btn">Состав команды (${roster.length})</button>
+        <button id="team-sync-btn" class="btn btn-primary">Обновить состав (5)</button>
       </div>
     </div>
 
@@ -677,9 +685,12 @@ async function renderTeam(view) {
       ${[1, 2, 3, 4, 5].map((slot) => {
         const p = data.slots[slot];
         if (!p) {
-          return `<div class="player-card" data-open-roster-slot="${slot}" style="border-style:dashed;">
+          return `<div class="player-card" style="border-style:dashed;">
             <div class="player-card-head"><span class="pos-badge">POS ${slot} · ${ROLE_META[slot].name}</span><span class="rank-badge">Свободно</span></div>
-            <div class="muted-label" style="margin-top:16px;">+ Нажмите, чтобы добавить игрока по SteamID64</div>
+            <select class="select-input" data-team-slot-player="${slot}" style="width:100%;padding:5px 7px;font-weight:700;">
+              ${teamPlayerOpts(slot, 0)}
+            </select>
+            <button type="button" class="btn btn-sm btn-ghost" data-open-roster-slot="${slot}" style="margin-top:auto;">+ Новый игрок (SteamID64)</button>
           </div>`;
         }
         const isSel = p.steam_account_id === state.teamSelectedSid;
@@ -690,6 +701,9 @@ async function renderTeam(view) {
               <span class="pos-badge">POS ${slot} · ${ROLE_META[slot].name}</span>
               <span class="rank-badge">${esc(p.rank)}</span>
             </div>
+            <select class="select-input" data-team-slot-player="${slot}" style="width:100%;padding:4px 7px;font-weight:700;" title="Переключить игрока на этой позиции (включая запас)">
+              ${teamPlayerOpts(slot, p.steam_account_id)}
+            </select>
             <div class="player-card-id">
               ${p.avatar ? `<img class="avatar-img" src="${esc(p.avatar)}" alt="" />` : `<div class="avatar-img"></div>`}
               <div style="min-width:0;">
@@ -708,6 +722,28 @@ async function renderTeam(view) {
           </div>`;
       }).join("")}
     </div>
+
+    ${reserveList.length ? `
+      <div class="card" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="page-header">
+          <div class="fw-700" style="font-size:13.5px;">Запас / список выбора (${reserveList.length})</div>
+          <span class="muted-label">Данные запасных не подгружаются, пока вы не поставите игрока в слот POS 1–5</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;">
+          ${reserveList.map((rm) => `
+            <div class="chip" style="display:flex;align-items:center;gap:9px;padding:7px 10px;">
+              <div>
+                <div class="fw-700" style="font-size:12.5px;">${esc(rm.custom_name)}</div>
+                <div class="muted-label" style="font-size:11px;">${rm.match_count > 0 ? `${esc(rm.rank)} · WR ${rm.win_rate.toFixed(0)}%` : "В запасе · загрузится при выборе"}</div>
+              </div>
+              <select class="select-input" data-reserve-put="${rm.steam_account_id}" style="padding:4px 7px;font-size:11.5px;">
+                <option value="0">В состав →</option>
+                ${[1, 2, 3, 4, 5].map((s) => `<option value="${s}">На POS ${s} (${ROLE_META[s].name})</option>`).join("")}
+              </select>
+            </div>
+          `).join("")}
+        </div>
+      </div>` : ""}
 
     ${selPlayer ? `
       <div class="card toolbar-row">
@@ -779,6 +815,7 @@ async function renderTeam(view) {
   `;
 
   view.querySelector("#team-open-roster")?.addEventListener("click", () => openRosterModal());
+  view.querySelector("#team-add-reserve")?.addEventListener("click", () => openRosterModal(0));
   view.querySelector("#team-sync-btn")?.addEventListener("click", async (e) => {
     e.target.disabled = true;
     try {
@@ -786,17 +823,63 @@ async function renderTeam(view) {
       toast(rep.message, rep.ok ? "ok" : "err");
       await renderTeam(view);
     } catch (err) { toast(err.message, "err"); }
+    finally { e.target.disabled = false; }
   });
   view.querySelectorAll("[data-open-roster-slot]").forEach((el) => {
-    el.addEventListener("click", () => openRosterModal(Number(el.dataset.openRosterSlot)));
+    el.addEventListener("click", (e) => { e.stopPropagation(); openRosterModal(Number(el.dataset.openRosterSlot)); });
+  });
+  view.querySelectorAll("[data-team-slot-player]").forEach((sel) => {
+    sel.addEventListener("click", (e) => e.stopPropagation());
+    sel.addEventListener("change", async (e) => {
+      e.stopPropagation();
+      const slot = Number(sel.dataset.teamSlotPlayer);
+      const newSid = Number(sel.value);
+      const curPlayer = data.slots[slot];
+      try {
+        let res;
+        if (newSid > 0) {
+          res = await api(`/api/team/member/${newSid}/slot`, { method: "PATCH", body: JSON.stringify({ slot, swap: true }) });
+          state.teamSelectedSid = newSid;
+        } else if (curPlayer) {
+          res = await api(`/api/team/member/${curPlayer.steam_account_id}/slot`, { method: "PATCH", body: JSON.stringify({ slot: 0, swap: false }) });
+        }
+        await refreshBootstrap();
+        toast(res?.synced_player ? "Игрок переведён в состав и его данные подгружены из STRATZ!" : "Состав обновлён!");
+        renderTeam(view);
+      } catch (err) {
+        toast(err.message, "err");
+        renderTeam(view);
+      }
+    });
+  });
+  view.querySelectorAll("[data-reserve-put]").forEach((sel) => {
+    sel.addEventListener("change", async () => {
+      const slot = Number(sel.value);
+      const sid = Number(sel.dataset.reservePut);
+      if (!slot) return;
+      try {
+        const res = await api(`/api/team/member/${sid}/slot`, { method: "PATCH", body: JSON.stringify({ slot, swap: true }) });
+        state.teamSelectedSid = sid;
+        await refreshBootstrap();
+        toast(res?.synced_player ? "Игрок переведён в состав и его данные подгружены из STRATZ!" : `Игрок назначен на POS ${slot}!`);
+        renderTeam(view);
+      } catch (err) {
+        toast(err.message, "err");
+        renderTeam(view);
+      }
+    });
   });
   view.querySelectorAll("[data-select-player]").forEach((el) => {
-    el.addEventListener("click", () => {
+    el.addEventListener("click", (e) => {
+      if (e.target.closest("select, button")) return;
       state.teamSelectedSid = Number(el.dataset.selectPlayer);
       state.teamPreviewHeroId = 0;
       renderTeam(view);
     });
-    el.addEventListener("dblclick", () => openRosterModal(Number(el.dataset.slot)));
+    el.addEventListener("dblclick", (e) => {
+      if (e.target.closest("select, button")) return;
+      openRosterModal(Number(el.dataset.slot));
+    });
   });
   view.querySelector("#team-hero-search")?.addEventListener("input", (e) => { state.teamSearch = e.target.value; renderTeam(view); });
   view.querySelector("#team-pool-sort")?.addEventListener("change", (e) => {
@@ -833,36 +916,44 @@ async function renderTeam(view) {
   });
 }
 
-async function openRosterModal(prefillSlot = 1) {
+async function openRosterModal(prefillSlot = null) {
   await refreshBootstrap();
   const roster = state.bootstrap.roster || [];
-  const slotOpts = (cur) => [1, 2, 3, 4, 5].map((s) => `<option value="${s}" ${cur === s ? "selected" : ""}>POS ${s} · ${ROLE_META[s].name}</option>`).join("") + `<option value="0" ${cur === 0 ? "selected" : ""}>Запас</option>`;
+  const activeMembers = roster.filter((m) => m.slot >= 1 && m.slot <= 5).sort((a, b) => a.slot - b.slot);
+  const reserveMembers = roster.filter((m) => !m.slot || m.slot < 1 || m.slot > 5);
+  const effSlot = prefillSlot !== null ? prefillSlot : (activeMembers.length >= 5 ? 0 : ([1, 2, 3, 4, 5].find((s) => !activeMembers.some((m) => m.slot === s)) ?? 0));
+  const slotOpts = (cur) => [1, 2, 3, 4, 5].map((s) => `<option value="${s}" ${cur === s ? "selected" : ""}>POS ${s} · ${ROLE_META[s].name}</option>`).join("") + `<option value="0" ${cur === 0 ? "selected" : ""}>Запас (список выбора)</option>`;
 
-  openModal("Управление составом команды (SteamID64 / Позиции / Имена)", `
-    <div class="muted-label">Добавляйте игроков по SteamID64 (7656119...), Friend ID или ссылке STRATZ / Dotabuff. Смена позиции автоматически меняет занятые слоты местами.</div>
-    <form id="roster-add-form" class="chip" style="display:grid;grid-template-columns:180px 1fr 160px auto;gap:8px;align-items:center;">
-      <select name="slot" class="select-input">${slotOpts(prefillSlot)}</select>
+  const renderRosterRows = (list) => list.map((m) => `
+    <tr>
+      <td>
+        <select class="select-input" data-roster-slot="${m.steam_account_id}" style="padding:4px 8px;">${slotOpts(m.slot)}</select>
+      </td>
+      <td>
+        <input class="text-input" data-roster-name="${m.steam_account_id}" value="${esc(m.custom_name)}" style="padding:4px 8px;width:100%;" />
+      </td>
+      <td class="text-muted">${esc(m.steam_id64)}</td>
+      <td class="text-muted">${m.steam_account_id}</td>
+      <td><button type="button" class="btn btn-sm btn-rose" data-roster-del="${m.steam_account_id}">Удалить</button></td>
+    </tr>
+  `).join("");
+
+  openModal("Управление составом и запасом (SteamID64 / Позиции / Имена)", `
+    <div class="muted-label">Можно добавить сколько угодно игроков в <b>Запас</b>. Данные из STRATZ загружаются только для 5 активных позиций (POS 1–5) — при переводе игрока из запаса в состав его статистика подгружается автоматически.</div>
+    <form id="roster-add-form" class="chip" style="display:grid;grid-template-columns:195px 1fr 160px auto;gap:8px;align-items:center;">
+      <select name="slot" class="select-input">${slotOpts(effSlot)}</select>
       <input name="steam_id" class="text-input" placeholder="SteamID64, Friend ID или ссылка STRATZ/Dotabuff..." required />
       <input name="custom_name" class="text-input" placeholder="Имя / псевдоним..." />
-      <button type="submit" class="btn btn-primary">Сохранить</button>
+      <button type="submit" class="btn btn-primary">Добавить</button>
     </form>
     <div class="data-table-wrap">
       <table class="data-table">
         <thead><tr><th>Позиция (swap)</th><th>Имя игрока</th><th>SteamID64</th><th>Friend ID</th><th></th></tr></thead>
         <tbody>
-          ${roster.map((m) => `
-            <tr>
-              <td>
-                <select class="select-input" data-roster-slot="${m.steam_account_id}" style="padding:4px 8px;">${slotOpts(m.slot)}</select>
-              </td>
-              <td>
-                <input class="text-input" data-roster-name="${m.steam_account_id}" value="${esc(m.custom_name)}" style="padding:4px 8px;width:100%;" />
-              </td>
-              <td class="text-muted">${esc(m.steam_id64)}</td>
-              <td class="text-muted">${m.steam_account_id}</td>
-              <td><button class="btn btn-sm btn-rose" data-roster-del="${m.steam_account_id}">Удалить</button></td>
-            </tr>
-          `).join("")}
+          <tr><td colspan="5" style="background:rgba(46,160,67,0.12);color:#56e37a;font-weight:800;font-size:11.5px;padding:6px 12px;">АКТИВНЫЙ СОСТАВ (${activeMembers.length}/5 · данные загружаются из STRATZ)</td></tr>
+          ${activeMembers.length ? renderRosterRows(activeMembers) : `<tr><td colspan="5" class="muted-label">Активных слотов пока нет</td></tr>`}
+          <tr><td colspan="5" style="background:rgba(56,189,248,0.10);color:#7dd3fc;font-weight:800;font-size:11.5px;padding:6px 12px;">ЗАПАС / СПИСОК ВЫБОРА (${reserveMembers.length} · данные не грузятся, пока не в составе)</td></tr>
+          ${reserveMembers.length ? renderRosterRows(reserveMembers) : `<tr><td colspan="5" class="muted-label">В запасе пока никого — добавьте 6-го и следующих игроков выше</td></tr>`}
         </tbody>
       </table>
     </div>
@@ -872,52 +963,59 @@ async function openRosterModal(prefillSlot = 1) {
     e.preventDefault();
     const fd = new FormData(e.target);
     try {
-      await api("/api/team/member", {
+      const sl = Number(fd.get("slot"));
+      const res = await api("/api/team/member", {
         method: "POST",
         body: JSON.stringify({
-          slot: Number(fd.get("slot")),
+          slot: sl,
           steam_id: String(fd.get("steam_id")),
           custom_name: String(fd.get("custom_name") || ""),
         }),
       });
-      toast("Игрок сохранён в составе!");
-      await openRosterModal(prefillSlot);
+      toast(sl === 0 ? "Игрок добавлен в запас (без загрузки STRATZ)!" : (res.synced_player ? "Игрок добавлен в состав и его данные подгружены!" : "Игрок сохранён в составе!"));
+      await openRosterModal(effSlot);
       if (state.activeTab === "team" || state.activeTab === "draft") renderActiveTab();
     } catch (err) { toast(err.message, "err"); }
   });
 
   document.querySelectorAll("[data-roster-slot]").forEach((sel) => {
     sel.addEventListener("change", async () => {
-      await api(`/api/team/member/${sel.dataset.rosterSlot}/slot`, {
-        method: "PATCH",
-        body: JSON.stringify({ slot: Number(sel.value), swap: true }),
-      });
-      toast("Позиции обновлены!");
-      await openRosterModal(prefillSlot);
-      if (state.activeTab === "team" || state.activeTab === "draft") renderActiveTab();
+      try {
+        const res = await api(`/api/team/member/${sel.dataset.rosterSlot}/slot`, {
+          method: "PATCH",
+          body: JSON.stringify({ slot: Number(sel.value), swap: true }),
+        });
+        toast(res.synced_player ? "Позиции обновлены и данные игрока подгружены!" : "Позиции обновлены!");
+        await openRosterModal(effSlot);
+        if (state.activeTab === "team" || state.activeTab === "draft") renderActiveTab();
+      } catch (err) { toast(err.message, "err"); }
     });
   });
 
   document.querySelectorAll("[data-roster-name]").forEach((inp) => {
     inp.addEventListener("change", async () => {
       if (!inp.value.trim()) return;
-      await api(`/api/team/member/${inp.dataset.rosterName}/rename`, {
-        method: "PATCH",
-        body: JSON.stringify({ custom_name: inp.value.trim() }),
-      });
-      toast("Имя обновлено!");
-      await refreshBootstrap();
-      if (state.activeTab === "team" || state.activeTab === "draft") renderActiveTab();
+      try {
+        await api(`/api/team/member/${inp.dataset.rosterName}/rename`, {
+          method: "PATCH",
+          body: JSON.stringify({ custom_name: inp.value.trim() }),
+        });
+        toast("Имя обновлено!");
+        await refreshBootstrap();
+        if (state.activeTab === "team" || state.activeTab === "draft") renderActiveTab();
+      } catch (err) { toast(err.message, "err"); }
     });
   });
 
   document.querySelectorAll("[data-roster-del]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (!confirm("Удалить игрока из состава команды?")) return;
-      await api(`/api/team/member/${btn.dataset.rosterDel}`, { method: "DELETE" });
-      toast("Игрок удалён.");
-      await openRosterModal(prefillSlot);
-      if (state.activeTab === "team" || state.activeTab === "draft") renderActiveTab();
+      if (!confirm("Удалить игрока из списка команды?")) return;
+      try {
+        await api(`/api/team/member/${btn.dataset.rosterDel}`, { method: "DELETE" });
+        toast("Игрок удалён.");
+        await openRosterModal(effSlot);
+        if (state.activeTab === "team" || state.activeTab === "draft") renderActiveTab();
+      } catch (err) { toast(err.message, "err"); }
     });
   });
 }

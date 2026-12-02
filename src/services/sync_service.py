@@ -1119,17 +1119,29 @@ class SyncService:
             meta_rows_updated=len(core_items),
         )
 
-    def sync_team(self, game_mode: str = "ALL_PICK_RANKED") -> SyncReport:
-        """Загружает статистику всей команды одним batch-запросом STRATZ и обновляет SQLite."""
-        members = self.db.get_team_members()
-        if not members:
+    def sync_team(
+        self,
+        game_mode: str = "ALL_PICK_RANKED",
+        steam_account_ids: list[int] | None = None,
+    ) -> SyncReport:
+        """
+        Загружает статистику активного состава (POS 1–5) одним batch-запросом STRATZ и обновляет SQLite.
+        Игроки в запасе (slot=0) НЕ запрашиваются, пока их не переведут в активный состав
+        (либо пока явно не передадут steam_account_ids).
+        """
+        if steam_account_ids is not None:
+            ids = [int(x) for x in steam_account_ids if int(x) > 0]
+        else:
+            active_members = [m for m in self.db.get_team_members() if 1 <= int(m.slot or 0) <= 5]
+            ids = [m.steam_account_id for m in active_members]
+
+        if not ids:
             return SyncReport(
                 ok=True,
-                message="Список команды пуст — добавьте Steam ID на вкладке «Моя команда».",
+                message="Активный состав (POS 1–5) пуст — назначьте игроков на позиции на вкладке «Команда».",
                 api_calls_made=0,
             )
 
-        ids = [m.steam_account_id for m in members]
         stratz = self._get_stratz_client()
         op_name = f"players.batch({len(ids)},{game_mode})"
         try:
@@ -1232,11 +1244,11 @@ class SyncService:
         При team_only=True запрашивает isParty: true и оставляет только совместные игры команды
         (min_team_players >= 2, либо строгий 5-стак при min_team_players=5).
         """
-        members = self.db.get_team_members()
+        members = [m for m in self.db.get_team_members() if 1 <= int(m.slot or 0) <= 5]
         if not members:
             return SyncReport(
                 ok=True,
-                message="Список команды пуст — добавьте SteamID64 игроков.",
+                message="Активный состав (POS 1–5) пуст — назначьте игроков на позиции.",
                 api_calls_made=0,
             )
 
