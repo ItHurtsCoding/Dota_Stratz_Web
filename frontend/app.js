@@ -41,6 +41,8 @@ const state = {
   draftRandomMode: "best_mixed",
   draftRecSlot: 0,
   draftRecData: null,
+  draftSearch: "",
+  draftSearchTarget: "", // "" (auto) | "ally:1".."ally:5" | "enemy:0".."enemy:4"
   // Universal Sorting State across all tables & grids
   sort: {
     overviewMeta: { key: "rating", dir: "desc" },
@@ -2256,6 +2258,21 @@ async function renderDraft(view) {
       </div>
     </div>
 
+    <!-- Quick Hero Search (like Team tab, for all 5 Ally + 5 Enemy slots) -->
+    <div class="card draft-search-card">
+      <div class="toolbar-row">
+        <span class="fw-700" style="font-size:12.5px;">Поиск героя:</span>
+        <input id="d-hero-search" class="text-input" placeholder="Введите имя (Void, Пудж, AM, Dazzle...) и Enter..." value="${esc(state.draftSearch)}" style="flex:1;min-width:200px;" autocomplete="off" />
+        <select id="d-search-target" class="select-input" title="Куда поставить героя при клике или Enter">
+          <option value="" ${!state.draftSearchTarget ? "selected" : ""}>Куда: Авто (свободный слот)</option>
+          ${[1, 2, 3, 4, 5].map((s) => `<option value="ally:${s}" ${state.draftSearchTarget === `ally:${s}` ? "selected" : ""}>Наш POS ${s} · ${ROLE_META[s].name}</option>`).join("")}
+          ${[0, 1, 2, 3, 4].map((i) => `<option value="enemy:${i}" ${state.draftSearchTarget === `enemy:${i}` ? "selected" : ""}>Враг POS ${i + 1} · ${ROLE_META[i + 1].name}</option>`).join("")}
+        </select>
+        <button type="button" id="d-search-clear" class="btn btn-sm btn-ghost ${state.draftSearch ? "" : "hidden"}">✕</button>
+      </div>
+      <div id="d-hero-search-results" class="draft-search-results ${state.draftSearch ? "" : "hidden"}"></div>
+    </div>
+
     <!-- 5 Ally Cards (Honest 16:9 Esports Portraits — ZERO Cropping) -->
     <div class="grid-5">
       ${[1, 2, 3, 4, 5].map((slot) => {
@@ -2274,7 +2291,7 @@ async function renderDraft(view) {
               </div>
               <button type="button" class="btn btn-sm btn-cyan" data-rec-slot="${slot}" title="Подобрать 5 лучших героев на эту позицию">Топ-5</button>
             </div>
-            <div class="draft-portrait-wrap ${sp?.role_fit_status === "terrible" ? "terrible" : ""}">
+            <div class="draft-portrait-wrap ${sp?.role_fit_status === "terrible" ? "terrible" : ""} ${state.draftSearchTarget === `ally:${slot}` ? "pick-target" : ""}" data-pick-target="ally:${slot}" title="Клик → быстро найти героя для POS ${slot}">
               ${h ? `
                 <img class="draft-portrait-img" src="${esc(h.icon)}" alt="${esc(h.label)}" />
                 <div class="draft-portrait-scrim"></div>
@@ -2325,7 +2342,7 @@ async function renderDraft(view) {
                 <span>POS ${slot} · ${r.name}</span>
                 ${ep?.meta_tier ? `<span class="badge tier-${esc(ep.meta_tier)}" style="padding:1px 6px;font-size:10px;">${esc(ep.meta_tier)}</span>` : ""}
               </div>
-              <div class="enemy-portrait-wrap ${ep?.role_fit_status === "terrible" ? "terrible" : ""}">
+              <div class="enemy-portrait-wrap ${ep?.role_fit_status === "terrible" ? "terrible" : ""} ${state.draftSearchTarget === `enemy:${idx}` ? "pick-target" : ""}" data-pick-target="enemy:${idx}" title="Клик → быстро найти врага для POS ${slot}">
                 ${eh ? `
                   <img class="draft-portrait-img" src="${esc(eh.icon)}" alt="${esc(eh.label)}" />
                   <div class="draft-portrait-scrim"></div>
@@ -2562,6 +2579,144 @@ async function renderDraft(view) {
 
   view.querySelector("#d-rand-mode").addEventListener("change", (e) => { state.draftRandomMode = e.target.value; });
   view.querySelector("#d-open-roster").addEventListener("click", () => openRosterModal());
+
+  // Quick Hero Search wiring (in-place instant filter — zero page flicker / zero focus loss)
+  const HERO_ALIASES = {
+    am: "anti-mage", pa: "phantom assassin", pl: "phantom lancer", sf: "shadow fiend",
+    dk: "dragon knight", ds: "dark seer", dw: "dark willow", cm: "crystal maiden",
+    wd: "witch doctor", wk: "wraith king", ta: "templar assassin", tb: "terrorblade",
+    mk: "monkey king", lc: "legion commander", ck: "chaos knight", sk: "sand king",
+    np: "nature's prophet", od: "outworld destroyer", qop: "queen of pain", es: "earthshaker",
+    bb: "bristleback", dp: "death prophet", ss: "shadow shaman", ww: "winter wyvern",
+    et: "elder titan", ls: "lifestealer", na: "nyx assassin", sb: "spirit breaker",
+    pb: "primal beast", db: "dawnbreaker", wr: "windranger", bh: "bounty hunter",
+  };
+  const dSearchInp = view.querySelector("#d-hero-search");
+  const dSearchTarget = view.querySelector("#d-search-target");
+  const dSearchClear = view.querySelector("#d-search-clear");
+  const dSearchRes = view.querySelector("#d-hero-search-results");
+
+  const assignHeroToTarget = (heroId, explicitTarget = "") => {
+    const tgt = explicitTarget || state.draftSearchTarget;
+    if (tgt.startsWith("ally:")) {
+      state.draftAllies[Number(tgt.split(":")[1])] = heroId;
+    } else if (tgt.startsWith("enemy:")) {
+      state.draftEnemies[Number(tgt.split(":")[1])] = heroId;
+    } else {
+      const emptyAlly = [1, 2, 3, 4, 5].find((s) => !state.draftAllies[s]);
+      if (emptyAlly) state.draftAllies[emptyAlly] = heroId;
+      else {
+        const emptyEn = [0, 1, 2, 3, 4].find((i) => !state.draftEnemies[i]);
+        if (emptyEn !== undefined) state.draftEnemies[emptyEn] = heroId;
+        else state.draftAllies[1] = heroId;
+      }
+    }
+    state.draftSearch = "";
+    renderDraft(view);
+  };
+
+  const matchDraftHeroes = (rawQ) => {
+    const q = rawQ.trim().toLowerCase();
+    if (!q) return [];
+    const alias = HERO_ALIASES[q] || "";
+    const all = state.bootstrap?.heroes || [];
+    const scored = [];
+    for (const h of all) {
+      const lbl = (h.label || "").toLowerCase();
+      const ru = (h.ru_name || "").toLowerCase();
+      const nm = (h.name || "").toLowerCase();
+      let rank = 99;
+      if (alias && lbl === alias) rank = 0;
+      else if (lbl.startsWith(q) || ru.startsWith(q)) rank = 1;
+      else if (lbl.includes(q) || ru.includes(q) || nm.includes(q)) rank = 2;
+      else continue;
+      scored.push([rank, h]);
+    }
+    scored.sort((a, b) => a[0] - b[0] || a[1].label.localeCompare(b[1].label));
+    return scored.slice(0, 8).map((x) => x[1]);
+  };
+
+  const updateDraftSearchResults = () => {
+    const q = state.draftSearch.trim();
+    dSearchClear.classList.toggle("hidden", !q);
+    if (!q) {
+      dSearchRes.classList.add("hidden");
+      dSearchRes.innerHTML = "";
+      return;
+    }
+    const found = matchDraftHeroes(q);
+    dSearchRes.classList.remove("hidden");
+    if (!found.length) {
+      dSearchRes.innerHTML = `<div class="muted-label" style="grid-column:1/-1;padding:4px 2px;">Герой «${esc(q)}» не найден</div>`;
+      return;
+    }
+    dSearchRes.innerHTML = found.map((h) => `
+      <div class="draft-search-chip">
+        <div class="draft-search-head" data-quick-pick="${h.hero_id}" title="Клик → поставить в выбранный слот">
+          <img class="hero-icon" src="${esc(h.icon)}" alt="${esc(h.label)}" />
+          <div style="min-width:0;flex:1;">
+            <div class="fw-700" style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(h.label)}</div>
+            ${h.ru_name && h.ru_name !== h.label ? `<div class="muted-label" style="font-size:10.5px;">${esc(h.ru_name)}</div>` : ""}
+          </div>
+        </div>
+        <div class="draft-slot-btns">
+          <span class="muted-label" style="font-size:10px;margin-right:2px;">Мы:</span>
+          ${[1, 2, 3, 4, 5].map((s) => `<button type="button" class="d-slot-btn ally" data-pick-hero="${h.hero_id}" data-pick-tgt="ally:${s}" title="Наш POS ${s} (${ROLE_META[s].name})">${s}</button>`).join("")}
+          <span class="muted-label" style="font-size:10px;margin:0 2px 0 5px;">Враг:</span>
+          ${[0, 1, 2, 3, 4].map((i) => `<button type="button" class="d-slot-btn enemy" data-pick-hero="${h.hero_id}" data-pick-tgt="enemy:${i}" title="Враг POS ${i + 1} (${ROLE_META[i + 1].name})">${i + 1}</button>`).join("")}
+        </div>
+      </div>
+    `).join("");
+
+    dSearchRes.querySelectorAll("[data-quick-pick]").forEach((el) => {
+      el.addEventListener("click", () => assignHeroToTarget(Number(el.dataset.quickPick)));
+    });
+    dSearchRes.querySelectorAll("[data-pick-hero]").forEach((btn) => {
+      btn.addEventListener("click", () => assignHeroToTarget(Number(btn.dataset.pickHero), btn.dataset.pickTgt));
+    });
+  };
+
+  dSearchInp?.addEventListener("input", (e) => {
+    state.draftSearch = e.target.value;
+    updateDraftSearchResults();
+  });
+  dSearchInp?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      const found = matchDraftHeroes(state.draftSearch);
+      if (found.length) {
+        e.preventDefault();
+        assignHeroToTarget(found[0].hero_id);
+      }
+    } else if (e.key === "Escape") {
+      state.draftSearch = "";
+      dSearchInp.value = "";
+      updateDraftSearchResults();
+    }
+  });
+  dSearchTarget?.addEventListener("change", (e) => {
+    state.draftSearchTarget = e.target.value;
+    view.querySelectorAll("[data-pick-target]").forEach((el) => {
+      el.classList.toggle("pick-target", el.dataset.pickTarget === state.draftSearchTarget);
+    });
+  });
+  dSearchClear?.addEventListener("click", () => {
+    state.draftSearch = "";
+    dSearchInp.value = "";
+    updateDraftSearchResults();
+    dSearchInp.focus();
+  });
+  view.querySelectorAll("[data-pick-target]").forEach((el) => {
+    el.addEventListener("click", () => {
+      state.draftSearchTarget = el.dataset.pickTarget;
+      if (dSearchTarget) dSearchTarget.value = state.draftSearchTarget;
+      view.querySelectorAll("[data-pick-target]").forEach((x) => {
+        x.classList.toggle("pick-target", x.dataset.pickTarget === state.draftSearchTarget);
+      });
+      dSearchInp?.focus();
+      dSearchInp?.select();
+    });
+  });
+  updateDraftSearchResults();
   view.querySelector("#d-clear").addEventListener("click", () => {
     state.draftAllies = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
     state.draftRecData = null;

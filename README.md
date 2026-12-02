@@ -1,3 +1,13 @@
+---
+title: Dota 2 Meta & Team Tracker
+emoji: ⚔️
+colorFrom: blue
+colorTo: indigo
+sdk: docker
+app_port: 8000
+pinned: false
+---
+
 # Dota 2 Meta & Team Tracker — Web Edition
 
 Полноценная веб-версия **Dota 2 Meta & Team Tracker** (**FastAPI + SQLite + scikit-learn / SciPy + SPA без сборки**).

@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -233,6 +234,19 @@ def create_app(
     db = DatabaseManager(db_path=db_path) if db_path is not None else DatabaseManager()
     sync_service = SyncService(db=db)
     assets = AssetManager()
+
+    # На Hugging Face Spaces (при старте контейнера с пустой БД) автоматически подтягиваем
+    # справочники, 7k+ мету, 5 активных игроков и матчи команды в фоне.
+    if os.getenv("SPACE_ID") or os.getenv("AUTO_SYNC_ON_EMPTY", "").strip().lower() in ("1", "true", "yes"):
+        if not db.get_heroes() and get_stratz_token():
+            def _bg_initial_sync() -> None:
+                try:
+                    sync_service.sync_all(game_mode="ALL_PICK_RANKED", include_constants=True)
+                    sync_service.sync_team_matches(target_matches=500, team_only=True, min_team_players=2)
+                except Exception:
+                    pass
+
+            threading.Thread(target=_bg_initial_sync, daemon=True, name="hf-initial-sync").start()
 
     # Режим защиты публичного сервера (на локальном ПК без ADMIN_PASSWORD всё открыто)
     effective_admin_pw = (admin_password if admin_password is not None else os.getenv("ADMIN_PASSWORD", "")).strip()
