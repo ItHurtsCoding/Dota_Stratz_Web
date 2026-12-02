@@ -130,12 +130,32 @@ def run_team_hypothesis_tests(matches: list[TeamMatch]) -> TeamHypothesisReport:
         nw_10 = nw[10] if len(nw) > 10 else (m.nw_lead_10m or 0)
         nw_25 = nw[25] if len(nw) > 25 else (nw[-1] if nw else 0)
         mid_delta = (nw_25 - nw_10) if len(nw) > 12 else None
+        peak_nw = max(nw) if nw else 0
+        dur_m = max(1.0, m.duration_seconds / 60.0)
 
         all_p = m.all_players if m.all_players else m.players
         allies = [p for p in all_p if p.is_radiant == m.team_is_radiant]
+        enemies = [p for p in all_p if p.is_radiant != m.team_is_radiant]
         our_stack = [p for p in allies if p.is_our_stack] or m.players
         team_td = sum(p.tower_damage for p in allies)
+        team_dpm = (sum(p.hero_damage for p in allies) / dur_m) if allies else None
         max_deaths = max((p.deaths for p in our_stack), default=0)
+        stack_kda = (
+            (sum(p.kills + p.assists for p in our_stack) / max(1, sum(p.deaths for p in our_stack)))
+            if our_stack
+            else None
+        )
+
+        # Перевес коров (Pos 1/2/3) над прямыми визави по GPM
+        enemy_by_pos = {p.position: p for p in enemies if p.position}
+        core_diffs: list[int] = []
+        for p in allies:
+            if p.position in ("POSITION_1", "POSITION_2", "POSITION_3"):
+                opp = enemy_by_pos.get(p.position)
+                if opp is not None:
+                    core_diffs.append(p.gpm - opp.gpm)
+        avg_core_gpm_diff = (sum(core_diffs) / len(core_diffs)) if core_diffs else None
+
         lanes = (easy_l, mid_l, hard_l)
         lanes_lost = sum(1 for x in lanes if x in ("LOSS", "STOMPED"))
         known_lanes = sum(1 for x in lanes if x and x != "UNKNOWN")
@@ -153,6 +173,9 @@ def run_team_hypothesis_tests(matches: list[TeamMatch]) -> TeamHypothesisReport:
                 "weak_draft": (m.draft_wr_pct < 46.0) if m.draft_wr_pct is not None else None,
                 "nw10_behind": (nw_10 <= -2000) if (nw or m.nw_lead_10m is not None) else None,
                 "midgame_drop": (mid_delta <= -3000) if mid_delta is not None else None,
+                "had_4k_lead": (peak_nw >= 4000) if nw else None,
+                "core_gpm_behind": (avg_core_gpm_diff <= -40.0) if avg_core_gpm_diff is not None else None,
+                "low_kda": (stack_kda < 2.5) if stack_kda is not None else None,
                 "low_tower_dmg": (team_td < 10000) if allies else None,
                 "high_deaths": (max_deaths >= 10) if our_stack else None,
                 "five_stack": len(m.players) >= 5,
@@ -160,6 +183,10 @@ def run_team_hypothesis_tests(matches: list[TeamMatch]) -> TeamHypothesisReport:
                 "is_radiant": bool(m.team_is_radiant),
                 # Непрерывные метрики
                 "nw_10_val": float(nw_10) if (nw or m.nw_lead_10m is not None) else None,
+                "mid_delta_val": float(mid_delta) if mid_delta is not None else None,
+                "core_gpm_diff_val": float(avg_core_gpm_diff) if avg_core_gpm_diff is not None else None,
+                "team_dpm_val": float(team_dpm) if team_dpm is not None else None,
+                "stack_kda_val": float(stack_kda) if stack_kda is not None else None,
                 "team_td_val": float(team_td) if allies else None,
                 "avg_imp_val": float(m.avg_imp),
                 "dur_min_val": float(m.duration_seconds / 60.0),
@@ -205,11 +232,14 @@ def run_team_hypothesis_tests(matches: list[TeamMatch]) -> TeamHypothesisReport:
         ("Проиграно 2+ линии к 10-й минуте", "two_lanes_lost", True),
         ("Отставание по золоту к 10м (<= -2k)", "nw10_behind", True),
         ("Провал мидгейма (10–25м, <= -3k NW)", "midgame_drop", True),
-        ("Слабый урон команды по вышкам (< 10k)", "low_tower_dmg", True),
+        ("Реализация перевеса (+4k NW и выше)", "had_4k_lead", True),
+        ("Коры отстают по GPM от визави (<= -40)", "core_gpm_behind", True),
+        ("Низкий KDA стака (< 2.5)", "low_kda", True),
         ("Слабый пик по STRATZ (Draft < 46%)", "weak_draft", True),
         ("Много смертей у игрока стака (10+)", "high_deaths", True),
         ("Игра полным 5-стаком (5 игроков)", "five_stack", True),
         ("Затянутая игра (45+ минут)", "long_game", True),
+        ("Слабый урон по вышкам (< 10k, пост-фактум)", "low_tower_dmg", False),
         ("Игра за Силы Света (Radiant)", "is_radiant", False),
     ]
 
@@ -250,9 +280,13 @@ def run_team_hypothesis_tests(matches: list[TeamMatch]) -> TeamHypothesisReport:
     # --- 2. Непрерывные метрики: Mann-Whitney U Test ---
     cont_specs: list[tuple[str, str, Callable[[float], str], bool]] = [
         ("Нетворс на 10-й минуте (NW@10м)", "nw_10_val", _fmt_k, True),
-        ("Командный урон по вышкам", "team_td_val", lambda v: f"{v / 1000.0:.1f}k", True),
+        ("Прирост NW в мидгейме (10–25м)", "mid_delta_val", _fmt_k, True),
+        ("Перевес коров по GPM vs визави", "core_gpm_diff_val", lambda v: f"{v:+.0f}", True),
+        ("Урон команды по героям (DPM)", "team_dpm_val", lambda v: f"{v:.0f}", True),
+        ("KDA игроков стака", "stack_kda_val", lambda v: f"{v:.2f}", True),
         ("Макс. смертей у игрока стака", "max_deaths_val", lambda v: f"{v:.0f} см.", True),
         ("Длительность матча (мин)", "dur_min_val", lambda v: f"{v:.0f}м", True),
+        ("Командный урон по вышкам (пост-фактум)", "team_td_val", lambda v: f"{v / 1000.0:.1f}k", False),
         ("Средний IMP команды (индикатор)", "avg_imp_val", lambda v: f"{v:+.1f}", False),
     ]
     for label, key, fmt, actionable in cont_specs:

@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 
 from src.models.domain import TeamMatch, TeamMatchPlayer
+from src.services.hero_profiles import get_hero_push_tier
 
 LANE_SCORE_MAP: dict[str, int] = {
     "STOMP": 2,
@@ -108,6 +109,10 @@ class PlayerErrorProfile:
     avg_cs_per_min: float = 0.0
     avg_dpm: int = 0
     avg_deaths_per_min: float = 0.0
+    avg_kda: float = 0.0
+    avg_dmg_share_pct: float = 0.0
+    avg_gpm_diff_vs_opp: int | None = None
+    avg_xpm_diff_vs_opp: int | None = None
     summary_reason: str = ""
     error_tier_list: list[PlayerErrorTierItem] = field(default_factory=list)
     metric_comparisons: list[PlayerMetricComparison] = field(default_factory=list)
@@ -207,6 +212,11 @@ class TeamErrorAnalytics:
     comeback_count: int
     avg_tower_dmg_wins: int
     avg_tower_dmg_losses: int
+    lead_4k_games: int = 0
+    lead_4k_wins: int = 0
+    lead_4k_conversion_pct: float = 0.0
+    avg_midgame_nw_wins: int = 0
+    avg_midgame_nw_losses: int = 0
     loss_reasons: list[tuple[str, int, float]] = field(default_factory=list)  # (tag, count, pct)
     player_profiles: list[PlayerErrorProfile] = field(default_factory=list)
     duo_stats: list[tuple[str, int, float]] = field(default_factory=list)     # ("Захар + Максим", matches, wr)
@@ -352,15 +362,13 @@ def _evaluate_player_match_flags(
                 f"{p.alias_name} ({p.hero_name}): низкий урон по героям ({int(dpm)} DPM при норме {ROLE_LABELS_EN[pos]} ~{int(bm['dpm_target'])}).",
             ))
 
-    # 6. Урон по вышкам (Объекты) — ТОЛЬКО Pos 1 и Pos 2 в играх 28м+ (без привязки к исходу для честного ΔWR!)
-    if pos in ("POSITION_1", "POSITION_2") and dur_m >= 28.0:
-        td_floor = int(bm["td_floor"])
-        if p.tower_damage < td_floor:
-            flags.append((
-                "Урон по вышкам",
-                "medium",
-                f"{p.alias_name} ({p.hero_name}): мало урона по вышкам ({p.tower_damage:,} за {int(dur_m)}м).".replace(",", " "),
-            ))
+    # 6. Урон по вышкам (максимально лояльно: только для пуш-керри в долгих играх 32м+ при почти нулевом пуше)
+    if pos == "POSITION_1" and dur_m >= 32.0 and get_hero_push_tier(p.hero_id) >= 1 and p.tower_damage < 600:
+        flags.append((
+            "Урон по вышкам",
+            "info",
+            f"{p.alias_name} ({p.hero_name}): почти не бил строения на пуш-керри ({p.tower_damage:,} за {int(dur_m)}м).".replace(",", " "),
+        ))
 
     # 7. Защитные слоты (коры) / Сейв-слоты (саппорты) в играх 28–30м+ (честная проверка и в победах, и в поражениях)
     if p.item_ids:
@@ -574,12 +582,12 @@ def analyze_match_detailed(
                 minute=turning_min,
             )
         )
-    if (not match.is_victory) and dur_min >= 28 and team_tower_dmg < 9000:
+    if (not match.is_victory) and dur_min >= 30 and peak_nw >= 5000 and team_tower_dmg < 7000:
         mistakes.append(
             MatchMistake(
-                severity="high",
+                severity="info",
                 category="Объекты",
-                text=f"Критически низкий урон команды по вышкам ({team_tower_dmg:,} за {dur_min}м) — не конвертировали карту в снос строений.".replace(",", " "),
+                text=f"При перевесе {_fmt_k(peak_nw)} NW команда нанесла мало урона по вышкам ({team_tower_dmg:,} за {dur_min}м).".replace(",", " "),
             )
         )
     if stomped_against >= 1:
@@ -711,6 +719,10 @@ def compute_team_error_analytics(
     comeback_count = 0
     td_wins: list[int] = []
     td_losses: list[int] = []
+    lead_4k_games = 0
+    lead_4k_wins = 0
+    mid_nw_wins: list[int] = []
+    mid_nw_losses: list[int] = []
 
     p_agg: dict[int, dict] = defaultdict(
         lambda: {
@@ -718,17 +730,24 @@ def compute_team_error_analytics(
             "matches": 0,
             "wins": 0,
             "imp_sum": 0.0,
+            "kills_sum": 0,
             "deaths_sum": 0,
+            "assists_sum": 0,
             "d_min_sum": 0.0,
             "kp_sum": 0.0,
             "td_sum": 0,
             "gpm_sum": 0.0,
             "cs_min_sum": 0.0,
             "dpm_sum": 0.0,
+            "dmg_share_sum": 0.0,
             "pos_counter": Counter(),
             # Сравнение с прямым оппонентом по позиции в каждом матче
             "opp_n": 0,
             "opp_gpm_sum": 0.0,
+            "opp_xpm_sum": 0.0,
+            "gpm_diff_sum": 0.0,
+            "xpm_diff_sum": 0.0,
+            "opp_kda_sum": 0.0,
             "opp_cs_min_sum": 0.0,
             "opp_deaths_sum": 0.0,
             "opp_kp_sum": 0.0,
@@ -768,6 +787,19 @@ def compute_team_error_analytics(
             throw_count += 1
         if rep.is_comeback:
             comeback_count += 1
+        if rep.peak_nw >= 4000:
+            lead_4k_games += 1
+            if m.is_victory:
+                lead_4k_wins += 1
+        nw_arr = m.nw_leads or []
+        if len(nw_arr) > 13:
+            nw_10 = nw_arr[10]
+            nw_25 = nw_arr[25] if len(nw_arr) > 25 else nw_arr[-1]
+            mid_delta = nw_25 - nw_10
+            if m.is_victory:
+                mid_nw_wins.append(mid_delta)
+            else:
+                mid_nw_losses.append(mid_delta)
         if m.is_victory:
             td_wins.append(rep.team_tower_damage)
         else:
@@ -780,6 +812,7 @@ def compute_team_error_analytics(
         enemies = [p for p in all_p if p.is_radiant != m.team_is_radiant]
         team_kills = max(1, sum(p.kills for p in allies))
         enemy_kills = max(1, sum(p.kills for p in enemies))
+        team_hero_dmg = max(1, sum(p.hero_damage for p in allies))
         enemy_by_pos = {p.position: p for p in enemies if p.position}
 
         our_sorted = sorted(m.players, key=lambda x: x.alias_name)
@@ -794,15 +827,19 @@ def compute_team_error_analytics(
             d_min = p.deaths / dur_m
             cs_min = p.last_hits / dur_m
             dpm = p.hero_damage / dur_m
+            dmg_share = (p.hero_damage / team_hero_dmg) * 100.0
 
             st["imp_sum"] += p.imp
+            st["kills_sum"] += p.kills
             st["deaths_sum"] += p.deaths
+            st["assists_sum"] += p.assists
             st["d_min_sum"] += d_min
             st["kp_sum"] += kp_pct
             st["td_sum"] += p.tower_damage
             st["gpm_sum"] += p.gpm
             st["cs_min_sum"] += cs_min
             st["dpm_sum"] += dpm
+            st["dmg_share_sum"] += dmg_share
 
             forced_pos = overrides.get(p.steam_account_id, "")
             eff_pos = forced_pos if forced_pos in ROLE_BENCHMARKS else (p.position or "")
@@ -815,6 +852,10 @@ def compute_team_error_analytics(
             if opp is not None:
                 st["opp_n"] += 1
                 st["opp_gpm_sum"] += opp.gpm
+                st["opp_xpm_sum"] += opp.xpm
+                st["gpm_diff_sum"] += (p.gpm - opp.gpm)
+                st["xpm_diff_sum"] += (p.xpm - opp.xpm)
+                st["opp_kda_sum"] += (opp.kills + opp.assists) / max(1, opp.deaths)
                 st["opp_cs_min_sum"] += opp.last_hits / dur_m
                 st["opp_deaths_sum"] += opp.deaths
                 st["opp_kp_sum"] += ((opp.kills + opp.assists) / enemy_kills) * 100.0
@@ -895,16 +936,21 @@ def compute_team_error_analytics(
 
         avg_imp = round(st["imp_sum"] / mc, 1)
         avg_deaths = round(st["deaths_sum"] / mc, 1)
+        avg_kda = round((st["kills_sum"] + st["assists_sum"]) / max(1, st["deaths_sum"]), 2)
         avg_d_min = round(st["d_min_sum"] / mc, 2)
         avg_kp = round(st["kp_sum"] / mc, 1)
         avg_td = int(round(st["td_sum"] / mc))
         avg_gpm = int(round(st["gpm_sum"] / mc))
         avg_cs_min = round(st["cs_min_sum"] / mc, 1)
         avg_dpm = int(round(st["dpm_sum"] / mc))
+        avg_dmg_share = round(st["dmg_share_sum"] / mc, 1)
 
         opp_n = max(1, st["opp_n"])
         has_opp = st["opp_n"] >= 3
         opp_gpm_avg = int(round(st["opp_gpm_sum"] / opp_n)) if has_opp else 0
+        avg_gpm_diff = int(round(st["gpm_diff_sum"] / opp_n)) if has_opp else None
+        avg_xpm_diff = int(round(st["xpm_diff_sum"] / opp_n)) if has_opp else None
+        opp_kda_avg = round(st["opp_kda_sum"] / opp_n, 2) if has_opp else 0.0
         opp_deaths_avg = round(st["opp_deaths_sum"] / opp_n, 1) if has_opp else 0.0
         opp_kp_avg = round(st["opp_kp_sum"] / opp_n, 0) if has_opp else 0.0
         opp_dpm_avg = int(round(st["opp_dpm_sum"] / opp_n)) if has_opp else 0
@@ -943,6 +989,9 @@ def compute_team_error_analytics(
             if delta_wr is not None:
                 wr_impact_mult = max(0.45, min(2.3, 0.75 + max(0.0, -delta_wr) / 30.0))
             priority = round(rate_pct * wr_impact_mult, 1)
+            if cat == "Урон по вышкам":
+                # Урон по вышкам — максимально лояльная доп. метрика (никогда не доминирует над боевыми статами)
+                priority = round(priority * 0.45, 1)
 
             # Конкретные доказательства «на основе чего выявлена ошибка» строго под роль, где она возникла!
             c_gpm = int(round(cs["gpm_sum"] / cnt))
@@ -979,8 +1028,8 @@ def compute_team_error_analytics(
                 )
             elif cat == "Урон по вышкам":
                 ev_txt = (
-                    f"В играх на {cat_role_lbl} (28м+): всего {c_td:,} урона по строениям "
-                    f"(ориентир роли ~{int(cat_bm.get('td_target', 3000)):,}).".replace(",", " ")
+                    f"Мягкая доп. метрика (пуш-Carry 32м+): {c_td:,} урона по строениям — "
+                    "почти нет подключений к сносу башен после выигранных драк.".replace(",", " ")
                 )
             elif cat == "Урон по героям":
                 ev_txt = (
@@ -1021,6 +1070,10 @@ def compute_team_error_analytics(
 
         tier_items.sort(key=lambda x: (x.priority_score, x.count), reverse=True)
         for idx_t, ti in enumerate(tier_items):
+            if ti.category == "Урон по вышкам":
+                # Никогда не поднимаем урон по вышкам выше тира B
+                ti.tier = "B" if ti.priority_score >= 12.0 else "C"
+                continue
             if (idx_t < 2 and ti.priority_score >= 34.0) or (idx_t == 0 and ti.priority_score >= 22.0):
                 ti.tier = "S"
             elif ti.priority_score >= 20.0:
@@ -1030,40 +1083,47 @@ def compute_team_error_analytics(
             else:
                 ti.tier = "C"
 
-        # Метрики-ориентиры строго под позицию игрока (саппортам не показываем фарм, Carry не штрафуем за KP)
+        # Метрики-ориентиры строго под позицию игрока (GPM/XPM vs визави, DPM + доля урона, KDA и выживаемость)
         comparisons: list[PlayerMetricComparison] = []
         if main_pos in ("POSITION_1", "POSITION_2", "POSITION_3"):
             gpm_t = int(bm["gpm_target"])
-            gpm_st = "good" if avg_gpm >= gpm_t * 0.96 else ("bad" if avg_gpm < gpm_t * 0.85 else "neutral")
-            gpm_bm = f"норма ~{gpm_t}" + (f" · визави {opp_gpm_avg}" if has_opp else "")
-            comparisons.append(PlayerMetricComparison("GPM (фарм)", str(avg_gpm), gpm_bm, gpm_st))
+            gpm_st = (
+                "good"
+                if (avg_gpm >= gpm_t * 0.96 or (avg_gpm_diff is not None and avg_gpm_diff >= 25))
+                else (
+                    "bad"
+                    if (avg_gpm < gpm_t * 0.85 and (avg_gpm_diff is None or avg_gpm_diff <= -25))
+                    else "neutral"
+                )
+            )
+            gpm_diff_str = f"{avg_gpm_diff:+d}" if (avg_gpm_diff is not None and avg_gpm_diff != 0) else "0"
+            gpm_val = f"{avg_gpm} ({gpm_diff_str})" if avg_gpm_diff is not None else str(avg_gpm)
+            xpm_diff_str = f"{avg_xpm_diff:+d}" if (avg_xpm_diff is not None and avg_xpm_diff != 0) else "0"
+            xpm_part = f" · XPM {xpm_diff_str}" if avg_xpm_diff is not None else ""
+            gpm_bm = f"норма ~{gpm_t}" + (f" · визави {opp_gpm_avg}{xpm_part}" if has_opp else "")
+            comparisons.append(PlayerMetricComparison("GPM vs визави", gpm_val, gpm_bm, gpm_st))
 
-            cs_t = bm["cs_min_target"]
-            cs_st = "good" if avg_cs_min >= cs_t * 0.95 else ("bad" if avg_cs_min < cs_t * 0.80 else "neutral")
-            comparisons.append(PlayerMetricComparison("Крипы / мин", f"{avg_cs_min:.1f}", f"норма ~{cs_t:.1f}", cs_st))
+            dpm_t = int(bm.get("dpm_target", 550))
+            dpm_st = "good" if (avg_dpm >= dpm_t * 0.92 or (has_opp and avg_dpm >= opp_dpm_avg + 30)) else ("bad" if avg_dpm < dpm_t * 0.72 else "neutral")
+            dpm_bm = f"норма ~{dpm_t}" + (f" · визави {opp_dpm_avg}" if has_opp else "")
+            comparisons.append(PlayerMetricComparison("Урон / мин (доля)", f"{avg_dpm} ({avg_dmg_share:.0f}%)", dpm_bm, dpm_st))
 
             d_t = bm["d_min_target"]
-            d_st = "good" if avg_d_min <= d_t * 1.05 else ("bad" if avg_d_min >= bm["d_min_bad"] * 0.92 else "neutral")
-            d_bm = f"норма ≤ {d_t:.2f}/м" + (f" · визави {opp_deaths_avg:.1f}" if has_opp else "")
-            comparisons.append(PlayerMetricComparison("Смерти / игру", f"{avg_deaths:.1f} ({avg_d_min:.2f}/м)", d_bm, d_st))
+            d_st = "good" if (avg_d_min <= d_t * 1.05 or (has_opp and avg_kda >= opp_kda_avg + 0.5)) else ("bad" if avg_d_min >= bm["d_min_bad"] * 0.92 else "neutral")
+            d_bm = f"норма ≤ {d_t:.2f}/м" + (f" · визави {opp_kda_avg:.1f} KDA / {opp_deaths_avg:.1f} см." if has_opp else "")
+            comparisons.append(PlayerMetricComparison("KDA и смерти", f"{avg_kda:.2f} · {avg_deaths:.1f} см.", d_bm, d_st))
 
             if main_pos == "POSITION_1":
-                td_t = int(bm["td_target"])
-                td_st = "good" if avg_td >= td_t * 0.85 else ("bad" if avg_td < td_t * 0.50 else "neutral")
-                td_bm = f"норма ~{td_t:,}".replace(",", " ") + (f" · визави {opp_td_avg:,}".replace(",", " ") if has_opp else "")
-                comparisons.append(PlayerMetricComparison("Урон по вышкам", f"{avg_td:,}".replace(",", " "), td_bm, td_st))
+                cs_t = bm["cs_min_target"]
+                cs_st = "good" if avg_cs_min >= cs_t * 0.95 else ("bad" if avg_cs_min < cs_t * 0.80 else "neutral")
+                comparisons.append(PlayerMetricComparison("Крипы / мин", f"{avg_cs_min:.1f}", f"норма ~{cs_t:.1f}", cs_st))
             else:
-                dpm_t = int(bm["dpm_target"])
-                dpm_st = "good" if avg_dpm >= dpm_t * 0.92 else ("bad" if avg_dpm < dpm_t * 0.72 else "neutral")
-                dpm_bm = f"норма ~{dpm_t}" + (f" · визави {opp_dpm_avg}" if has_opp else "")
-                comparisons.append(PlayerMetricComparison("Урон / мин", f"{avg_dpm}", dpm_bm, dpm_st))
-
-            if main_pos in ("POSITION_2", "POSITION_3"):
                 kp_t = int(bm["kp_target"])
                 kp_st = "good" if avg_kp >= kp_t * 0.95 else ("bad" if avg_kp < bm.get("kp_bad", 44.0) + 4 else "neutral")
-                comparisons.append(PlayerMetricComparison("Участие (KP)", f"{avg_kp:.0f}%", f"норма ≥ {kp_t}%", kp_st))
+                kp_bm = f"норма ≥ {kp_t}%" + (f" · визави {opp_kp_avg:.0f}%" if has_opp else "")
+                comparisons.append(PlayerMetricComparison("Участие (KP)", f"{avg_kp:.0f}%", kp_bm, kp_st))
         else:
-            # Саппорты (Pos 4 / Pos 5) — оцениваем KP%, смерти по норме саппорта, сейв-слоты и свою линию!
+            # Саппорты (Pos 4 / Pos 5) — оцениваем KP%, KDA/выживаемость, DPM (долю), сейв-слоты и линию
             kp_t = int(bm["kp_target"])
             kp_st = "good" if avg_kp >= kp_t * 0.96 else ("bad" if avg_kp < bm.get("kp_bad", 48.0) + 4 else "neutral")
             kp_bm = f"норма ≥ {kp_t}%" + (f" · визави {opp_kp_avg:.0f}%" if has_opp else "")
@@ -1071,15 +1131,18 @@ def compute_team_error_analytics(
 
             d_t = bm["d_min_target"]
             d_st = "good" if avg_d_min <= d_t * 1.05 else ("bad" if avg_d_min >= bm["d_min_bad"] * 0.90 else "neutral")
-            d_bm = f"норма саппорта ≤ {d_t:.2f}/м" + (f" · визави {opp_deaths_avg:.1f}" if has_opp else "")
-            comparisons.append(PlayerMetricComparison("Смерти / игру", f"{avg_deaths:.1f} ({avg_d_min:.2f}/м)", d_bm, d_st))
+            d_bm = f"норма ≤ {d_t:.2f}/м" + (f" · визави {opp_kda_avg:.1f} KDA / {opp_deaths_avg:.1f} см." if has_opp else "")
+            comparisons.append(PlayerMetricComparison("KDA и выживаемость", f"{avg_kda:.2f} · {avg_deaths:.1f} см.", d_bm, d_st))
+
+            dpm_st = "good" if (has_opp and avg_dpm >= opp_dpm_avg + 20) else ("neutral" if avg_dmg_share >= 10.0 else "bad")
+            dpm_bm = f"доля команды" + (f" · визави {opp_dpm_avg} DPM" if has_opp else "")
+            comparisons.append(PlayerMetricComparison("Урон / мин (доля)", f"{avg_dpm} ({avg_dmg_share:.0f}%)", dpm_bm, dpm_st))
 
             if st["item_check_games"] > 0:
                 save_pct = round(st["has_def_or_save"] / st["item_check_games"] * 100.0)
                 sv_st = "good" if save_pct >= 75 else ("bad" if save_pct < 55 else "neutral")
                 comparisons.append(PlayerMetricComparison("Сейв-слоты (28м+)", f"{save_pct}%", "норма ≥ 75% игр", sv_st))
-
-            if st["lane_known"] > 0:
+            elif st["lane_known"] > 0:
                 ln_pct = round(st["lane_won"] / st["lane_known"] * 100.0)
                 ln_st = "good" if ln_pct >= 48 else ("bad" if ln_pct < 32 else "neutral")
                 ln_name = "Easy Lane" if main_pos == "POSITION_5" else "Hard Lane"
@@ -1115,6 +1178,10 @@ def compute_team_error_analytics(
                 avg_cs_per_min=avg_cs_min,
                 avg_dpm=avg_dpm,
                 avg_deaths_per_min=avg_d_min,
+                avg_kda=avg_kda,
+                avg_dmg_share_pct=avg_dmg_share,
+                avg_gpm_diff_vs_opp=avg_gpm_diff,
+                avg_xpm_diff_vs_opp=avg_xpm_diff,
                 summary_reason=summary_reason,
                 error_tier_list=tier_items[:6],
                 metric_comparisons=comparisons[:5],
@@ -1128,6 +1195,10 @@ def compute_team_error_analytics(
         if mc >= 3
     ]
     duo_list.sort(key=lambda x: (x[2], x[1]), reverse=True)
+
+    lead_4k_conv = round(lead_4k_wins / lead_4k_games * 100.0, 1) if lead_4k_games else 0.0
+    avg_mid_w = int(round(sum(mid_nw_wins) / len(mid_nw_wins))) if mid_nw_wins else 0
+    avg_mid_l = int(round(sum(mid_nw_losses) / len(mid_nw_losses))) if mid_nw_losses else 0
 
     return TeamErrorAnalytics(
         total_matches=total,
@@ -1144,6 +1215,11 @@ def compute_team_error_analytics(
         comeback_count=comeback_count,
         avg_tower_dmg_wins=int(round(sum(td_wins) / len(td_wins))) if td_wins else 0,
         avg_tower_dmg_losses=int(round(sum(td_losses) / len(td_losses))) if td_losses else 0,
+        lead_4k_games=lead_4k_games,
+        lead_4k_wins=lead_4k_wins,
+        lead_4k_conversion_pct=lead_4k_conv,
+        avg_midgame_nw_wins=avg_mid_w,
+        avg_midgame_nw_losses=avg_mid_l,
         loss_reasons=loss_reasons,
         player_profiles=profiles,
         duo_stats=duo_list[:6],

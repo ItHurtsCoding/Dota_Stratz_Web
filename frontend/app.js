@@ -1761,6 +1761,9 @@ async function renderMatches(view) {
       matches: (p) => p.matches,
       win_rate: (p) => p.win_rate,
       avg_imp: (p) => p.avg_imp,
+      avg_kda: (p) => p.avg_kda || 0,
+      avg_dpm: (p) => p.avg_dpm || 0,
+      gpm_diff: (p) => (p.avg_gpm_diff_vs_opp !== null && p.avg_gpm_diff_vs_opp !== undefined ? p.avg_gpm_diff_vs_opp : -9999),
       avg_deaths: (p) => p.avg_deaths,
       avg_kp_pct: (p) => p.avg_kp_pct,
     });
@@ -1796,7 +1799,7 @@ async function renderMatches(view) {
         <div class="card"><div class="kpi-title">Винрейт выборки</div><div class="kpi-value" style="color:${wrColor(an.win_rate).txt}">${an.win_rate.toFixed(1)}%</div><div class="kpi-sub">${an.wins}В – ${an.losses}П (${an.total_matches} игр)</div></div>
         <div class="card"><div class="kpi-title">Винрейт 5-стака</div><div class="kpi-value text-cyan">${an.five_stack_matches ? an.five_stack_wr.toFixed(1) + "%" : "—"}</div><div class="kpi-sub">5-стак: ${an.five_stack_matches} · Пати 2–4: ${an.party_small_matches} (${an.party_small_wr.toFixed(0)}%)</div></div>
         <div class="card"><div class="kpi-title">Сливы перевеса (Throw)</div><div class="kpi-value text-red">${an.throw_count} (${throwPct}%)</div><div class="kpi-sub">Из ${an.losses} поражений · Камбэков: ${an.comeback_count}</div></div>
-        <div class="card"><div class="kpi-title">Урон по вышкам (Поб / Пор)</div><div class="kpi-value text-gold">${(an.avg_tower_dmg_wins / 1000).toFixed(1)}k vs ${(an.avg_tower_dmg_losses / 1000).toFixed(1)}k</div><div class="kpi-sub">Средний урон команды по строениям</div></div>
+        <div class="card"><div class="kpi-title">Реализация перевеса (+4k NW)</div><div class="kpi-value" style="color:${!an.lead_4k_games ? "var(--text-muted)" : an.lead_4k_conversion_pct >= 80 ? "#56e37a" : an.lead_4k_conversion_pct < 65 ? "#ff7b7b" : "#f0b429"}">${an.lead_4k_games ? an.lead_4k_conversion_pct.toFixed(0) + "%" : "—"}</div><div class="kpi-sub">Довели ${an.lead_4k_wins} из ${an.lead_4k_games} · 10–25м: ${fmtSignedK(an.avg_midgame_nw_wins)} / ${fmtSignedK(an.avg_midgame_nw_losses)}</div></div>
       </div>
 
       <!-- Extended Team Statistics Strip -->
@@ -1905,24 +1908,34 @@ async function renderMatches(view) {
                   ${sortTh("playerProfiles", "matches", "Игры")}
                   ${sortTh("playerProfiles", "win_rate", "WR %")}
                   ${sortTh("playerProfiles", "avg_imp", "IMP")}
-                  ${sortTh("playerProfiles", "avg_deaths", "Смерти", "asc")}
+                  ${sortTh("playerProfiles", "avg_kda", "KDA")}
+                  ${sortTh("playerProfiles", "avg_dpm", "DPM (доля)")}
+                  ${sortTh("playerProfiles", "gpm_diff", "GPM vs виз.")}
                   ${sortTh("playerProfiles", "avg_kp_pct", "KP %")}
                   <th>Главная точка роста</th>
                 </tr>
               </thead>
               <tbody>
-                ${profiles.map((p) => `
+                ${profiles.map((p) => {
+                  const gd = p.avg_gpm_diff_vs_opp;
+                  const xd = p.avg_xpm_diff_vs_opp;
+                  const gdTxt = gd !== null && gd !== undefined ? `${gd > 0 ? "+" : ""}${gd}` : "—";
+                  const gdCls = gd !== null && gd !== undefined ? (gd >= 15 ? "text-green" : gd <= -15 ? "text-red" : "") : "text-muted";
+                  const xdTitle = xd !== null && xd !== undefined ? `XPM vs визави: ${xd > 0 ? "+" : ""}${xd}` : "";
+                  return `
                   <tr class="${p.steam_account_id === selProf?.steam_account_id ? "selected-row" : ""}" data-an-player="${p.steam_account_id}">
                     <td class="fw-700">${esc(p.player_name)}</td>
                     <td>${roleSelectHtml(p.steam_account_id, p.main_position)}</td>
                     <td>${p.matches}</td>
                     <td class="fw-700" style="color:${wrColor(p.win_rate).txt}">${p.win_rate.toFixed(0)}%</td>
                     <td class="fw-700 ${p.avg_imp >= 0 ? "text-green" : "text-red"}">${p.avg_imp >= 0 ? "+" : ""}${p.avg_imp.toFixed(1)}</td>
-                    <td>${p.avg_deaths.toFixed(1)}</td>
+                    <td title="Смертей/игру: ${p.avg_deaths.toFixed(1)} (${p.avg_deaths_per_min?.toFixed(2) ?? "0.00"}/м)">${(p.avg_kda || 0).toFixed(2)}</td>
+                    <td>${p.avg_dpm || 0} <span class="muted-label">(${(p.avg_dmg_share_pct || 0).toFixed(0)}%)</span></td>
+                    <td class="fw-700 ${gdCls}" title="${esc(xdTitle)}">${gdTxt}</td>
                     <td>${p.avg_kp_pct.toFixed(0)}%</td>
                     <td class="fw-700 ${p.top_mistake.startsWith("[S]") ? "text-red" : p.top_mistake === "Стабильная игра" ? "text-green" : "text-gold"}">${esc(p.top_mistake)}</td>
-                  </tr>
-                `).join("")}
+                  </tr>`;
+                }).join("")}
               </tbody>
             </table>
           </div>
