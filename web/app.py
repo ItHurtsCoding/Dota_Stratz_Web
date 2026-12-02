@@ -11,9 +11,10 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+import requests
 
 from src.api.stratz_client import StratzClient
 from src.api.valve_client import ValveDatafeedClient
@@ -97,13 +98,44 @@ def item_icon_url(internal_name: str) -> str:
     return f"https://cdn.fastly.steamstatic.com/apps/dota2/images/dota_react/items/{slug}.png"
 
 
-def avatar_icon_url(steam_account_id: int) -> str:
+def _find_cached_avatar(steam_account_id: int) -> Path | None:
     sid = int(steam_account_id or 0)
-    if sid > 0:
+    if sid <= 0:
+        return None
+    dirs = [AVATAR_IMAGES_DIR]
+    fallback_dir = IMAGES_DIR / "avatars"
+    if fallback_dir != AVATAR_IMAGES_DIR:
+        dirs.append(fallback_dir)
+    for d in dirs:
         for ext in ("jpg", "png", "jpeg", "webp"):
-            p = AVATAR_IMAGES_DIR / f"{sid}.{ext}"
-            if p.exists():
-                return f"/media/avatars/{sid}.{ext}"
+            p = d / f"{sid}.{ext}"
+            if p.exists() and p.stat().st_size > 200:
+                return p
+    return None
+
+
+def _normalize_avatar_urls(raw_url: str) -> list[str]:
+    u = (raw_url or "").strip()
+    if not u:
+        return []
+    if not u.startswith(("http://", "https://")):
+        # STRATZ иногда хранит только Steam avatar hash
+        clean = u.removesuffix("_full.jpg").removesuffix(".jpg")
+        u = f"https://avatars.steamstatic.com/{clean}_full.jpg"
+    urls = [u]
+    if "avatars.steamstatic.com" in u:
+        urls.append(u.replace("avatars.steamstatic.com", "avatars.fastly.steamstatic.com"))
+    elif "avatars.fastly.steamstatic.com" in u:
+        urls.append(u.replace("avatars.fastly.steamstatic.com", "avatars.steamstatic.com"))
+    return list(dict.fromkeys(urls))
+
+
+def avatar_icon_url(steam_account_id: int, avatar_url: str = "") -> str:
+    sid = int(steam_account_id or 0)
+    if sid <= 0:
+        return ""
+    if _find_cached_avatar(sid) is not None or (avatar_url or "").strip():
+        return f"/api/avatar/{sid}"
     return ""
 
 
@@ -254,6 +286,51 @@ def create_app(
     def healthcheck() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/api/avatar/{steam_account_id}", include_in_schema=False)
+    def api_player_avatar(steam_account_id: int):
+        cached = _find_cached_avatar(steam_account_id)
+        if cached is not None:
+            return FileResponse(str(cached), headers={"Cache-Control": "public, max-age=86400"})
+
+        members = db.get_team_members()
+        member = next((m for m in members if m.steam_account_id == steam_account_id), None)
+        raw_url = member.avatar_url if member else ""
+        for url in _normalize_avatar_urls(raw_url):
+            try:
+                resp = requests.get(
+                    url,
+                    timeout=8.0,
+                    headers={"User-Agent": "Mozilla/5.0 (Dota2MetaTracker)"},
+                )
+                ctype = (resp.headers.get("content-type") or "").lower()
+                if resp.status_code == 200 and len(resp.content) > 200 and (
+                    ctype.startswith("image/") or url.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
+                ):
+                    ext = "png" if "png" in ctype else ("webp" if "webp" in ctype else "jpg")
+                    try:
+                        AVATAR_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+                        (AVATAR_IMAGES_DIR / f"{steam_account_id}.{ext}").write_bytes(resp.content)
+                    except OSError:
+                        pass
+                    media = ctype.split(";")[0] if ctype.startswith("image/") else f"image/{'jpeg' if ext == 'jpg' else ext}"
+                    return Response(
+                        content=resp.content,
+                        media_type=media,
+                        headers={"Cache-Control": "public, max-age=86400"},
+                    )
+            except Exception:
+                continue
+
+        # Аккуратный SVG-монограмма-фоллбек, если у аккаунта нет аватарки или Steam CDN временно недоступен
+        initial = ((member.custom_name if member else "") or "?").strip()[:1].upper() or "?"
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+            '<rect width="64" height="64" rx="12" fill="#1b2636"/>'
+            f'<text x="32" y="41" text-anchor="middle" fill="#94a3b8" font-family="sans-serif" font-size="26" font-weight="700">{initial}</text>'
+            '</svg>'
+        )
+        return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=300"})
+
     @app.get("/", include_in_schema=False)
     def serve_index():
         idx = FRONTEND_DIR / "index.html"
@@ -309,7 +386,7 @@ def create_app(
                     "role_note": m.role_note,
                     "slot": m.slot,
                     "selected_hero_id": m.selected_hero_id,
-                    "avatar": avatar_icon_url(m.steam_account_id),
+                    "avatar": avatar_icon_url(m.steam_account_id, m.avatar_url),
                 }
                 for m in members
             ],
@@ -431,7 +508,7 @@ def create_app(
                     "rank": format_season_rank(s.season_rank),
                     "win_rate": s.win_rate,
                     "match_count": s.match_count,
-                    "avatar": avatar_icon_url(s.steam_account_id),
+                    "avatar": avatar_icon_url(s.steam_account_id, s.avatar_url),
                     "selected_hero_name": s.selected_hero_name,
                     "selected_hero_icon": hero_icon_url(s.selected_hero_internal_name),
                     "top_hero_name": s.top_hero_name,
@@ -602,7 +679,7 @@ def create_app(
                 "rank": format_season_rank(s.season_rank),
                 "match_count": s.match_count,
                 "win_rate": s.win_rate,
-                "avatar": avatar_icon_url(s.steam_account_id),
+                "avatar": avatar_icon_url(s.steam_account_id, s.avatar_url),
                 "selected_hero_id": s.selected_hero_id,
                 "selected_hero_name": s.selected_hero_name,
                 "selected_hero_icon": hero_icon_url(s.selected_hero_internal_name),

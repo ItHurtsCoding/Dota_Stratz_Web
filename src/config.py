@@ -40,7 +40,12 @@ IMAGES_DIR = Path(os.getenv("IMAGES_DIR", str(PROJECT_ROOT / "images")))
 HERO_IMAGES_DIR = IMAGES_DIR / "heroes"
 ITEM_IMAGES_DIR = IMAGES_DIR / "items"
 ABILITY_IMAGES_DIR = IMAGES_DIR / "abilities"
-AVATAR_IMAGES_DIR = IMAGES_DIR / "avatars"
+# В облаке (когда задан DATA_DIR=/data) храним аватарки на persistent volume, чтобы не терялись при редеплое
+AVATAR_IMAGES_DIR = (
+    DATA_DIR / "avatars"
+    if (os.getenv("DATA_DIR") and not os.getenv("IMAGES_DIR"))
+    else (IMAGES_DIR / "avatars")
+)
 _user_ico = IMAGES_DIR / "app_icon.ico"
 _user_png = IMAGES_DIR / "app_icon.png"
 APP_ICON_ICO = _user_ico if _user_ico.exists() else (BUNDLE_ROOT / "images" / "app_icon.ico")
