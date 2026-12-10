@@ -14,7 +14,8 @@ const LANE_RU = { STOMP: "Разгром (мы)", WIN: "Победа", TIE: "Н�
 const state = {
   bootstrap: null,
   heroesById: new Map(),
-  activeTab: "overview",
+  activeTab: "navigator",
+  navigatorActiveIdx: 0,
   gameMode: "ALL_PICK_RANKED",
   overviewFormMode: "ranked", // "ranked" | "other" | "all"
   overviewRankTier: "IMMORTAL", // "IMMORTAL" | "DIVINE" | "OTHER"
@@ -246,7 +247,7 @@ async function init() {
   document.querySelectorAll(".nav-btn, .mnav-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
-  document.getElementById("brand-home-btn")?.addEventListener("click", () => switchTab("overview"));
+  document.getElementById("brand-home-btn")?.addEventListener("click", () => switchTab("navigator"));
 
   document.getElementById("banner-open-settings").addEventListener("click", () => switchTab("settings"));
   document.getElementById("modal-close-btn").addEventListener("click", closeModal);
@@ -3481,154 +3482,421 @@ async function renderProfile(view, forceRefresh = false) {
 }
 
 // ------------------------------------------------------------------
-// 5.8. SITE NAVIGATOR / GUIDE (ALL TABS EXCEPT SETTINGS)
+// 5.8. INTERACTIVE LANDING NAVIGATOR HUB (ALL TABS EXCEPT SETTINGS)
 // ------------------------------------------------------------------
 function renderNavigator(view) {
+  const heroPortrait = (slug) => `https://cdn.fastly.steamstatic.com/apps/dota2/images/dota_react/heroes/${slug}.png`;
+  const heroRenderWebm = (slug) => `https://cdn.fastly.steamstatic.com/apps/dota2/videos/dota_react/heroes/renders/${slug}.webm`;
+  const itemImg = (slug) => `https://cdn.fastly.steamstatic.com/apps/dota2/images/dota_react/items/${slug}.png`;
+
+  const boot = state.bootstrap || {};
+  const roster = boot.roster || [];
+  const activeRoster = roster.filter((m) => m.slot >= 1 && m.slot <= 5).sort((a, b) => a.slot - b.slot);
+  const heroesCnt = boot.heroes?.length || 127;
+
   const sections = [
     {
       tab: "overview",
       title: "Обзор",
       accent: "#f0b429",
+      glow: "rgba(240,180,41,0.18)",
       badge: "Стартовый экран",
-      why: "Быстрая сводка состояния команды и актуальной меты патча перед поиском игры.",
+      heroSlug: "sven",
+      heroId: 18,
+      why: "Быстрая сводка по команде и актуальная 5-колоночная мета патча перед поиском игры.",
       how: [
-        "Вверху — 5 главных показателей: актуальный патч, винрейт 5-стака, исход последнего матча, средний рейтинг и форма команды за последние 10 игр (с переключением Ranked / Другие / Все).",
-        "Ниже — 5-колоночная витрина меты по всем позициям (POS 1–5) с переключателем рангов Immortal / Divine / Все остальные и сортировкой по тиру, винрейту или матчам.",
-        "Нажмите на любого героя — откроется его карточка с закупкой, раскачкой, талантами и примерами игр именно на выбранном ранге.",
+        "5 главных KPI: патч, винрейт 5-стака, исход последнего матча, средний рейтинг и форма за 10 игр (Ranked / Другие / Все).",
+        "Витрина меты по всем 5 позициям с переключателем рангов Immortal / Divine / Все остальные и сортировкой.",
+        "Клик по любому герою открывает его гайд и винрейт именно для выбранного ранга.",
       ],
+      renderDemo: () => `
+        <div class="nav-demo-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="fw-700" style="font-size:12px;color:#f0b429;">Интерактивное превью · Клик по герою откроет гайд</span>
+            <div class="pill-group" style="padding:1px;">
+              <span class="pill-btn active" style="padding:2px 7px;font-size:10px;">Immortal</span>
+              <span class="pill-btn" style="padding:2px 7px;font-size:10px;">Divine</span>
+              <span class="pill-btn" style="padding:2px 7px;font-size:10px;">Все остальные</span>
+            </div>
+          </div>
+          <div class="grid-3">
+            ${[
+              { id: 18, pos: "POSITION_1", role: "Carry", name: "Sven", slug: "sven", wr: "54.5%", items: ["power_treads", "echo_sabre", "blink", "black_king_bar"] },
+              { id: 32, pos: "POSITION_2", role: "Mid", name: "Riki", slug: "riki", wr: "55.9%", items: ["power_treads", "diffusal_blade", "manta", "disperser"] },
+              { id: 50, pos: "POSITION_5", role: "Hard Sup", name: "Dazzle", slug: "dazzle", wr: "55.6%", items: ["arcane_boots", "solar_crest", "glimmer_cape", "aghanims_shard"] },
+            ].map((c) => `
+              <div class="chip" style="padding:8px;cursor:pointer;display:flex;flex-direction:column;gap:6px;" data-nav-preview-hero="${c.id}" data-nav-preview-pos="${c.pos}">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <div class="hero-cell" style="font-size:12px;"><img class="hero-icon" src="${heroPortrait(c.slug)}" alt="" /><span>${c.name}</span></div>
+                  <span class="badge tier-S">${c.wr}</span>
+                </div>
+                <div style="display:flex;gap:4px;">
+                  ${c.items.map((it) => `<img class="item-icon" src="${itemImg(it)}" alt="" />`).join("")}
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        </div>`,
     },
     {
       tab: "meta",
       title: "Мета и билды",
       accent: "#58c4dc",
+      glow: "rgba(88,196,220,0.18)",
       badge: "Анализ патча",
-      why: "Подробный тир-лист всех 127 героев с фильтрами по позициям и рангам от Herald до Immortal.",
+      heroSlug: "invoker",
+      heroId: 74,
+      why: "Полный тир-лист всех 127 героев по позициям и рангам с чистыми сборками предметов и талантами.",
       how: [
-        "Переключайтесь между Тирлистом (S/A/B/C/D) и Таблицей (сортировка по рейтингу, WR, тренду за 3 дня, пикрейту и матчам).",
-        "Выбирайте нужную позицию и брекет — клик по герою сразу откроет его лучшую роль и винрейт именно для выбранного ранга.",
-        "В карточке героя: стартовый закуп (без капель), ключевые и ситуативные предметы с таймингами, раскачка 1–10, дерево талантов (25 → 10), контрпики, союзники и реальные хайскилл-игры.",
+        "Тирлист (S/A/B/C/D) и сортируемая таблица (WR, тренд за 3 дня, пикрейт, матчи) под любой ранг от Herald до Immortal.",
+        "Строгий отбор предметов по ценности (без капель и стартовой мелочи в кор-слотах) + стартовый закуп отдельно.",
+        "Раскачка 1–10, дерево талантов (25 → 10), контрпики и примеры реальных игр 7k+ / Pro.",
       ],
+      renderDemo: () => `
+        <div class="nav-demo-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="fw-700" style="font-size:12px;color:#58c4dc;">Живой пример карточки · Таланты 25 → 10 и ключевые предметы</span>
+            <button type="button" class="btn btn-sm btn-ghost" data-nav-preview-hero="18" data-nav-preview-pos="POSITION_1">Открыть гайд Sven ↗</button>
+          </div>
+          <div class="grid-2" style="gap:10px;">
+            <div class="chip" style="padding:8px 10px;display:flex;flex-direction:column;gap:5px;">
+              <div class="muted-label" style="font-size:10.5px;font-weight:700;">ДЕРЕВО ТАЛАНТОВ (25 → 10)</div>
+              ${[
+                [25, "+1.25с стана", "78%", "+50% God's Strength", "22%", true],
+                [20, "+25% вампиризма", "31%", "+10 к броне Warcry", "69%", false],
+                [15, "+15% Cleave", "84%", "-4с кд Storm Hammer", "16%", true],
+                [10, "+20 скорости атаки", "64%", "+3с Warcry", "36%", false],
+              ].map(([lvl, lTxt, lPct, rTxt, rPct, lWin]) => `
+                <div style="display:grid;grid-template-columns:1fr 30px 1fr;gap:5px;font-size:10.5px;align-items:center;">
+                  <span style="text-align:right;color:${lWin ? "#f0b429" : "#94a3b8"};">${lTxt} (${lPct})</span>
+                  <span class="badge" style="background:#233042;color:#f0b429;font-size:10px;padding:1px 4px;">${lvl}</span>
+                  <span style="color:${!lWin ? "#f0b429" : "#94a3b8"};">${rTxt} (${rPct})</span>
+                </div>
+              `).join("")}
+            </div>
+            <div class="chip" style="padding:8px 10px;display:flex;flex-direction:column;gap:6px;">
+              <div class="muted-label" style="font-size:10.5px;font-weight:700;">КЛЮЧЕВЫЕ ПРЕДМЕТЫ (БЕЗ КАПЕЛЬ И МЕЛОЧИ)</div>
+              <div style="display:flex;flex-wrap:wrap;gap:5px;">
+                ${[
+                  ["power_treads", "Treads", "~7м · 53%"],
+                  ["echo_sabre", "Echo Sabre", "~14м · 56%"],
+                  ["blink", "Blink", "~19м · 58%"],
+                  ["black_king_bar", "BKB", "~23м · 57%"],
+                  ["greater_crit", "Daedalus", "~30м · 63%"],
+                ].map(([slug, nm, meta]) => `
+                  <div style="display:flex;align-items:center;gap:5px;background:var(--card);border:1px solid var(--border);border-radius:6px;padding:3px 6px;">
+                    <img class="item-icon" src="${itemImg(slug)}" alt="" style="width:24px;height:18px;" />
+                    <div style="line-height:1.15;">
+                      <div style="font-size:10.5px;font-weight:700;">${nm}</div>
+                      <div class="muted-label" style="font-size:9.5px;">${meta}</div>
+                    </div>
+                  </div>
+                `).join("")}
+              </div>
+            </div>
+          </div>
+        </div>`,
     },
     {
       tab: "team",
       title: "Команда",
       accent: "#56e37a",
-      badge: "Подбор под состав",
-      why: "Выбор лучшего героя конкретному игроку с учётом его личного пула, позиции и синергии со стаком.",
+      glow: "rgba(86,227,122,0.18)",
+      badge: "Состав 5-стака",
+      heroSlug: "earthshaker",
+      heroId: 7,
+      why: "Подбор лучшего героя под каждого игрока с учётом личного пула, позиции и синергии со стаком.",
       how: [
-        "Управляйте 5 активными позициями (POS 1–5) и списком запаса — игроков можно добавлять по SteamID64 и свободно менять местами.",
-        "Кликните по карточке игрока, чтобы увидеть его пул героев с оценкой вердикта, личным WR, силой в мете на его позиции и связкой с уже выбранными пиками тиммейтов.",
+        "Управляйте 5 активными позициями (POS 1–5) и запасом через SteamID64 — меняйте игроков в один клик.",
+        "Персональный рейтинг героев игрока: личный WR, опыт, актуальность в мете именно на его позиции и связка с тиммейтами.",
         "Кнопка «Гайд и билд» открывает сборку героя сразу под позицию и ранг выбранного игрока.",
       ],
+      renderDemo: () => `
+        <div class="nav-demo-box">
+          <div class="fw-700" style="font-size:12px;color:#56e37a;">Ваш текущий состав команды (${activeRoster.length}/5 активных)</div>
+          <div class="grid-5" style="gap:7px;">
+            ${[1, 2, 3, 4, 5].map((slot) => {
+              const m = activeRoster.find((x) => x.slot === slot);
+              const r = ROLE_META[slot];
+              return `
+                <div class="chip" style="padding:7px;display:flex;flex-direction:column;align-items:center;gap:4px;text-align:center;border-top:2px solid ${r.accent};">
+                  <span style="font-size:10px;font-weight:800;color:${r.accent};">POS ${slot}</span>
+                  ${m?.avatar ? `<img class="avatar-img" style="width:34px;height:34px;" src="${esc(m.avatar)}" alt="" />` : `<div class="avatar-img" style="width:34px;height:34px;"></div>`}
+                  <span class="fw-700" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;">${esc(m?.custom_name || r.name)}</span>
+                </div>`;
+            }).join("")}
+          </div>
+        </div>`,
     },
     {
       tab: "matches",
       title: "Матчи",
       accent: "#ff8b5c",
-      badge: "Разбор игр и ошибок",
-      why: "Детальный пост-матч разбор сыгранных игр и поиск системных слабых мест команды.",
+      glow: "rgba(255,139,92,0.18)",
+      badge: "Разбор и ошибки",
+      heroSlug: "phantom_assassin",
+      heroId: 44,
+      why: "Пост-матч разбор игр стака: графики перевеса, дуэли 10 игроков и поиск системных ошибок команды.",
       how: [
-        "В режиме «Разбор матчей» доступны графики перевеса (золото, шанс победы, киллы), таймлайн событий, дуэли 10 игроков по позициям и сортируемая таблица с KDA, DPM и GPM vs визави.",
-        "В режиме «Ошибки команды» — сводка сливов перевеса, реализации преимущества (+4k NW), профили точек роста каждого игрока и статистика линий Radiant / Dire.",
-        "Используйте фильтры по составу (5-стак, пати, отдельный игрок), режиму игры и выборке (от последних 10 до 500 матчей).",
+        "Графики перевеса по золоту, вероятности победы и киллам + таймлайн ключевых событий и драк.",
+        "Сравнение всех 10 игроков по позициям (KDA, DPM, GPM vs визави) и ключевые ошибки матча.",
+        "Вкладка «Ошибки команды»: сливы перевеса (Throw), реализация +4k NW, статистика линий Radiant / Dire и точки роста каждого игрока.",
       ],
+      renderDemo: () => `
+        <div class="nav-demo-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="fw-700" style="font-size:12px;color:#ff8b5c;">Живая анимация графика перевеса (Networth / Камбэк)</span>
+            <div style="display:flex;gap:5px;">
+              <span class="badge" style="background:#133624;color:#56e37a;">Камбэк +12.4k</span>
+              <span class="badge" style="background:#332810;color:#f0b429;">IMP +24.8</span>
+            </div>
+          </div>
+          <svg viewBox="0 0 460 110" style="width:100%;height:105px;display:block;">
+            <line x1="10" y1="58" x2="450" y2="58" stroke="rgba(148,163,184,0.28)" stroke-dasharray="4 4" />
+            <text x="12" y="52" fill="#94a3b8" font-size="9">0k NW</text>
+            <text x="12" y="18" fill="#56e37a" font-size="9">+14k</text>
+            <text x="12" y="102" fill="#ff7b7b" font-size="9">-6k</text>
+            <polyline class="nav-demo-line" points="14,58 55,66 95,78 140,86 185,74 225,52 270,38 315,44 360,24 405,16 446,12" fill="none" stroke="#56e37a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="140" cy="86" r="4" fill="#ff7b7b" />
+            <circle cx="270" cy="38" r="4" fill="#f0b429" />
+            <circle cx="446" cy="12" r="4.5" fill="#56e37a" />
+          </svg>
+        </div>`,
     },
     {
       tab: "draft",
       title: "Draft Simulator 9000",
       accent: "#fb7185",
-      badge: "Сборка и проверка драфта",
-      why: "Симуляция драфта 5 на 5 до старта игры: оценка синергий, линий, стадий игры и прогноза победы P(Win).",
+      glow: "rgba(251,113,133,0.18)",
+      badge: "Драфт 5 на 5 и P(Win)",
+      heroSlug: "primal_beast",
+      heroId: 137,
+      why: "Сборка и проверка драфта до старта матча: линии, синергии, тактические выводы и прогноз победы P(Win).",
       how: [
-        "Используйте быстрый поиск героя (поддерживает RU/EN и сокращения вроде AM, PA, DS) или жёлтую кнопку «Подобрать пик» — пошаговый мастер проведёт от Carry до Hard Support.",
-        "Выставляйте героев врага по позициям 1–5, чтобы увидеть прогноз по всем 3 линиям, контрпики и сравнение силы драфтов по стадиям.",
-        "Изучайте блок «Почему драфт оценён именно так» (контроль сквозь BKB, баланс физ/маг урона, инициация, Рошан, пуш, отпуш) и факторный прогноз P(Win).",
+        "Пошаговый мастер «Подобрать пик» проведёт от Carry до Hard Support, пересчитывая рекомендации на каждом шаге.",
+        "Быстрый поиск героев (EN/RU и сокращения AM, PA, DS) для наших 5 слотов и 5 слотов врага.",
+        "Глубокие выводы: контроль сквозь BKB, баланс физ/маг урона, пуш вышек (включая Viper с Shard), Рошан и вклад факторов в P(Win).",
       ],
+      renderDemo: () => `
+        <div class="nav-demo-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="fw-700" style="font-size:12px;color:#fb7185;">Пошаговый подбор POS 1 → POS 5 и оценка P(Win)</span>
+            <span class="badge" style="background:#133624;color:#56e37a;font-weight:800;">P(Win): 74.2% · Фаворит</span>
+          </div>
+          <div class="grid-5" style="gap:6px;">
+            ${[
+              ["s1", "POS 1", "troll_warlord", "Troll"],
+              ["s2", "POS 2", "primal_beast", "Primal"],
+              ["s3", "POS 3", "dark_seer", "Dark Seer"],
+              ["s4", "POS 4", "grimstroke", "Grimstroke"],
+              ["s5", "POS 5", "dazzle", "Dazzle"],
+            ].map(([cls, pos, slug, nm]) => `
+              <div class="nav-demo-slot ${cls}">
+                <span style="font-size:9.5px;font-weight:800;color:#94a3b8;">${pos}</span>
+                <img src="${heroPortrait(slug)}" alt="${nm}" style="width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:5px;" />
+                <span style="font-size:10.5px;font-weight:700;">${nm}</span>
+              </div>
+            `).join("")}
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            <div style="display:flex;justify-content:space-between;font-size:11px;"><span>Шанс победы драфта</span><b class="text-green">74.2%</b></div>
+            <div class="bar-track"><div class="bar-fill nav-demo-bar" style="width:74%;background:linear-gradient(90deg,#2ea043,#56e37a);"></div></div>
+          </div>
+        </div>`,
     },
     {
       tab: "profile",
       title: "Профиль",
       accent: "#a78bfa",
+      glow: "rgba(167,139,250,0.18)",
       badge: "Личный прогресс",
-      why: "Отслеживание индивидуальной статистики, динамики формы и пула героев любого игрока по SteamID64.",
+      heroSlug: "dazzle",
+      heroId: 50,
+      why: "Индивидуальная статистика и график прогресса любого игрока по SteamID64 с мгновенной сменой профиля.",
       how: [
-        "Введите SteamID64, Steam32 или ссылку на профиль Steam/STRATZ — либо выберите любого участника команды в один клик.",
-        "Отслеживайте тренд винрейта за последние 10/30 игр, средний IMP, KDA, GPM/XPM, график прогресса (WR / IMP / GPM) и результаты по всем 5 позициям.",
-        "Меняйте игрока в любой момент — история недавних профилей сохраняется, а клик по герою открывает его гайд под ранг этого игрока.",
+        "Загружайте профиль по SteamID64, Steam32 или ссылке — недавние профили сохраняются для переключения в 1 клик.",
+        "KPI формы: тренд винрейта за последние 10/30 игр, IMP, KDA, GPM/XPM, график прогресса (WR / IMP / GPM) и разбивка по ролям.",
+        "Таблица лучших героев и 30 последних матчей с предметами; клик по герою открывает гайд под ранг этого игрока.",
       ],
+      renderDemo: () => `
+        <div class="nav-demo-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="fw-700" style="font-size:12px;color:#a78bfa;">Попробуйте прямо сейчас — введите SteamID64</span>
+            <span class="badge" style="background:#133624;color:#56e37a;">Тренд +10.0% WR</span>
+          </div>
+          <form id="nav-demo-prof-form" class="toolbar-row" style="gap:7px;">
+            <input id="nav-demo-prof-in" class="text-input" placeholder="SteamID64 (7656119...) или ссылка STRATZ/Steam..." value="${esc(state.profileSteamId || "")}" style="flex:1;min-width:190px;padding:6px 10px;font-size:12px;" />
+            <button type="submit" class="btn btn-sm btn-primary">Открыть профиль →</button>
+          </form>
+          <svg viewBox="0 0 460 72" style="width:100%;height:68px;display:block;">
+            <line x1="10" y1="38" x2="450" y2="38" stroke="rgba(240,180,41,0.35)" stroke-dasharray="4 4" />
+            <polyline class="nav-demo-line" points="14,52 68,46 122,56 176,42 230,34 284,38 338,24 392,18 446,12" fill="none" stroke="#a78bfa" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="338" cy="24" r="3.5" fill="#56e37a" />
+            <circle cx="446" cy="12" r="4" fill="#56e37a" />
+          </svg>
+        </div>`,
     },
   ];
 
-  const steps = [
-    { num: "1", title: "Посмотрите мету", desc: "В «Обзоре» или «Мете» выберите свой ранг и присмотрите сильных героев.", tab: "overview", accent: "#f0b429" },
-    { num: "2", title: "Соберите драфт", desc: "В «Draft Simulator» проверьте синергии, линии, пуш и прогноз P(Win).", tab: "draft", accent: "#fb7185" },
-    { num: "3", title: "Разберите матч", desc: "В «Матчах» найдите переломные моменты, дуэли и ошибки команды.", tab: "matches", accent: "#ff8b5c" },
-    { num: "4", title: "Следите за ростом", desc: "В «Профиле» отслеживайте свой тренд WR, IMP и пул по SteamID64.", tab: "profile", accent: "#a78bfa" },
-  ];
+  const activeIdx = Math.max(0, Math.min(sections.length - 1, Number(state.navigatorActiveIdx || 0)));
+  const cur = sections[activeIdx];
 
   view.innerHTML = `
-    <div class="page-header">
-      <div class="section-title" style="color:#38bdf8;">Навигатор по сайту</div>
-    </div>
+    <!-- Esports Hero Welcome Banner with Live 3D Hero Render -->
+    <section class="nav-hero" style="--stage-accent:${cur.glow};">
+      <div style="display:flex;flex-direction:column;gap:14px;position:relative;z-index:2;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <span class="nav-hero-stat-pill"><span style="color:#f0b429;">●</span> Dota 2 Meta &amp; Team Tracker</span>
+          <span class="nav-hero-stat-pill">${heroesCnt} героев</span>
+          <span class="nav-hero-stat-pill">${activeRoster.length}/5 в команде</span>
+        </div>
+        <h1 class="nav-hero-title" style="margin:0;">Твой командный центр аналитики и драфта в Dota 2</h1>
+        <div style="font-size:13.5px;color:#cbd5e1;line-height:1.5;max-width:580px;">
+          Выбирай раздел ниже, чтобы посмотреть, как он работает вживую, или сразу переходи к мете, драфту, разбору матчей и личному профилю.
+        </div>
+        <div class="toolbar-row" style="gap:8px;margin-top:2px;">
+          <button type="button" class="btn btn-primary" data-nav-go="draft">Открыть Draft Simulator 9000</button>
+          <button type="button" class="btn btn-cyan" data-nav-go="overview">К обзору меты</button>
+          <button type="button" class="btn btn-gold" data-nav-go="profile">Мой профиль (Steam64)</button>
+        </div>
+      </div>
 
-    <div class="card" style="display:flex;flex-direction:column;gap:12px;">
-      <div class="fw-800" style="font-size:14px;">Как быстро ориентироваться в трекере</div>
-      <div class="grid-4">
-        ${steps.map((st) => `
-          <div class="chip" style="display:flex;flex-direction:column;gap:6px;cursor:pointer;border-top:2px solid ${st.accent};" data-nav-go="${st.tab}">
-            <div style="display:flex;align-items:center;gap:7px;">
-              <span class="badge" style="background:#1c2736;color:${st.accent};border:1px solid ${st.accent};font-weight:800;">Шаг ${st.num}</span>
-              <span class="fw-800" style="font-size:13px;">${esc(st.title)}</span>
+      <div class="nav-hero-visual">
+        <div class="nav-hero-aura" style="background:radial-gradient(circle, ${cur.glow} 0%, transparent 70%);"></div>
+        <video
+          class="nav-hero-video"
+          autoplay
+          loop
+          muted
+          playsinline
+          poster="${heroPortrait(cur.heroSlug)}"
+          src="${heroRenderWebm(cur.heroSlug)}"
+        ></video>
+      </div>
+    </section>
+
+    <!-- Interactive Showcase Tour -->
+    <section style="display:flex;flex-direction:column;gap:10px;">
+      <div class="page-header" style="gap:8px;flex-wrap:wrap;">
+        <div class="section-title" style="font-size:16px;">Интерактивный тур по разделам (${activeIdx + 1}/${sections.length})</div>
+        <div class="toolbar-row" style="gap:6px;">
+          <button type="button" id="nav-tour-prev" class="btn btn-sm">← Назад</button>
+          <button type="button" id="nav-tour-next" class="btn btn-sm btn-cyan">Дальше →</button>
+        </div>
+      </div>
+
+      <div class="nav-tour">
+        <div class="nav-tour-rail">
+          ${sections.map((s, idx) => `
+            <button type="button" class="nav-tour-tab ${idx === activeIdx ? "active" : ""}" style="--tab-accent:${s.accent};" data-nav-tour-idx="${idx}">
+              <img class="nav-tour-thumb" src="${heroPortrait(s.heroSlug)}" alt="" />
+              <div style="min-width:0;flex:1;">
+                <div class="fw-800" style="font-size:13px;color:${idx === activeIdx ? s.accent : "var(--text-strong)"};">${esc(s.title)}</div>
+                <div class="muted-label" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.badge)}</div>
+              </div>
+              <span style="font-size:12px;color:${idx === activeIdx ? s.accent : "#64748b"};font-weight:800;">→</span>
+            </button>
+          `).join("")}
+        </div>
+
+        <div class="nav-stage" style="--stage-glow:${cur.glow};border-color:${cur.accent}44;">
+          <div class="nav-stage-top">
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="fw-800" style="font-size:20px;color:${cur.accent};">${esc(cur.title)}</span>
+                <span class="badge" style="background:#182230;color:#cbd5e1;border:1px solid var(--border);">${esc(cur.badge)}</span>
+              </div>
+              <div style="font-size:13.5px;font-weight:600;color:var(--text-strong);line-height:1.45;">
+                ${esc(cur.why)}
+              </div>
+              <div style="display:flex;flex-direction:column;gap:5px;margin-top:2px;">
+                ${cur.how.map((line) => `
+                  <div style="font-size:12.5px;color:#cbd5e1;line-height:1.42;display:flex;gap:7px;">
+                    <span style="color:${cur.accent};font-weight:800;">▸</span>
+                    <span>${esc(line)}</span>
+                  </div>
+                `).join("")}
+              </div>
             </div>
-            <div class="muted-label" style="font-size:12px;line-height:1.45;">${esc(st.desc)}</div>
+            <div class="nav-stage-video-wrap">
+              <video
+                class="nav-stage-video"
+                autoplay
+                loop
+                muted
+                playsinline
+                poster="${heroPortrait(cur.heroSlug)}"
+                src="${heroRenderWebm(cur.heroSlug)}"
+              ></video>
+            </div>
+          </div>
+
+          ${cur.renderDemo()}
+
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:auto;">
+            <span class="muted-label" style="font-size:11.5px;">Шаг ${activeIdx + 1} из ${sections.length} · Нажимайте на разделы слева для переключения</span>
+            <button type="button" class="btn btn-primary" style="background:${cur.accent};color:#09101a;font-weight:800;" data-nav-go="${cur.tab}">Перейти в «${esc(cur.title)}» →</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Visual Quick-Launch Grid for All 6 Sections -->
+    <section style="display:flex;flex-direction:column;gap:10px;">
+      <div class="section-title" style="font-size:16px;">Все разделы сайта</div>
+      <div class="grid-3">
+        ${sections.map((s) => `
+          <div class="nav-tile" style="--tile-accent:${s.accent};" data-nav-go="${s.tab}">
+            <div class="nav-tile-banner">
+              <img src="${heroPortrait(s.heroSlug)}" alt="${esc(s.title)}" />
+              <div class="nav-tile-scrim"></div>
+              <div class="nav-tile-head">
+                <span class="fw-800" style="font-size:15px;color:${s.accent};">${esc(s.title)}</span>
+                <span class="badge" style="background:rgba(13,20,30,0.82);color:#e2e8f0;border:1px solid rgba(255,255,255,0.12);">${esc(s.badge)}</span>
+              </div>
+            </div>
+            <div class="nav-tile-body">
+              <div style="font-size:12.5px;color:#cbd5e1;line-height:1.45;">${esc(s.why)}</div>
+              <div style="margin-top:auto;display:flex;justify-content:flex-end;">
+                <span style="font-size:12px;font-weight:800;color:${s.accent};">Открыть →</span>
+              </div>
+            </div>
           </div>
         `).join("")}
       </div>
-    </div>
-
-    <div class="grid-2">
-      ${sections.map((s) => `
-        <div class="card" style="display:flex;flex-direction:column;gap:10px;border-left:3px solid ${s.accent};">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span class="fw-800" style="font-size:16px;color:${s.accent};">${esc(s.title)}</span>
-              <span class="badge" style="background:#182230;color:#cbd5e1;border:1px solid var(--border);">${esc(s.badge)}</span>
-            </div>
-            <button type="button" class="btn btn-sm btn-cyan" data-nav-go="${s.tab}">Открыть →</button>
-          </div>
-          <div style="font-size:13px;font-weight:600;color:var(--text-strong);line-height:1.45;">
-            <span class="muted-label" style="font-weight:700;">Зачем нужна: </span>${esc(s.why)}
-          </div>
-          <div style="display:flex;flex-direction:column;gap:6px;margin-top:2px;">
-            ${s.how.map((line) => `
-              <div style="font-size:12.5px;color:#cbd5e1;line-height:1.45;display:flex;gap:7px;">
-                <span style="color:${s.accent};font-weight:800;">•</span>
-                <span>${esc(line)}</span>
-              </div>
-            `).join("")}
-          </div>
-        </div>
-      `).join("")}
-    </div>
-
-    <div class="card" style="display:flex;flex-direction:column;gap:8px;">
-      <div class="fw-800" style="font-size:14px;">Полезные приёмы</div>
-      <div class="grid-3">
-        <div class="chip" style="font-size:12px;line-height:1.45;">
-          <b class="text-gold">Режим игры в шапке</b> — переключение в правом верхнем углу (например, <i>Ranked All Pick</i> или <i>Turbo</i>) сразу перестраивает статистику по всему сайту.
-        </div>
-        <div class="chip" style="font-size:12px;line-height:1.45;">
-          <b class="text-cyan">Клик по любому герою</b> — в Обзоре, Мете, Команде и Профиле открывает его актуальную сборку, таланты и винрейт именно под выбранный ранг.
-        </div>
-        <div class="chip" style="font-size:12px;line-height:1.45;">
-          <b class="text-green">Сортировка в таблицах</b> — заголовки всех таблиц кликабельны: можно мгновенно отсортировать героев и матчи по WR, KDA, IMP, GPM или урону.
-        </div>
-      </div>
-    </div>
+    </section>
   `;
 
   view.querySelectorAll("[data-nav-go]").forEach((el) => {
     el.addEventListener("click", () => switchTab(el.dataset.navGo));
+  });
+  view.querySelectorAll("[data-nav-tour-idx]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.navigatorActiveIdx = Number(btn.dataset.navTourIdx);
+      renderNavigator(view);
+    });
+  });
+  view.querySelector("#nav-tour-prev")?.addEventListener("click", () => {
+    state.navigatorActiveIdx = (activeIdx - 1 + sections.length) % sections.length;
+    renderNavigator(view);
+  });
+  view.querySelector("#nav-tour-next")?.addEventListener("click", () => {
+    state.navigatorActiveIdx = (activeIdx + 1) % sections.length;
+    renderNavigator(view);
+  });
+  view.querySelectorAll("[data-nav-preview-hero]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openHeroBuildsModal(Number(el.dataset.navPreviewHero), el.dataset.navPreviewPos || "AUTO", state.overviewRankTier || "IMMORTAL");
+    });
+  });
+  view.querySelector("#nav-demo-prof-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const val = (view.querySelector("#nav-demo-prof-in")?.value || "").trim();
+    if (!val) return toast("Введите SteamID64 или ссылку профиля!", "err");
+    state.profileSteamId = val;
+    state.profileData = null;
+    switchTab("profile");
   });
 }
 

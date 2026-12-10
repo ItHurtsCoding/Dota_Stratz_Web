@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Dota 2 Meta &amp; Team Tracker</title>
   <link rel="icon" type="image/png" href="/media/app_icon.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=2.5" />
+  <link rel="stylesheet" href="/static/styles.css?v=2.6" />
 </head>
 <body>
   <div class="app-shell">
@@ -22,13 +22,13 @@
 
         <!-- Desktop & Tablet Horizontal Nav -->
         <nav class="top-nav" aria-label="Основная навигация">
-          <button type="button" class="nav-btn active" data-tab="overview" style="--nav-accent:#f0b429">Обзор</button>
+          <button type="button" class="nav-btn active" data-tab="navigator" style="--nav-accent:#38bdf8">Навигатор</button>
+          <button type="button" class="nav-btn" data-tab="overview" style="--nav-accent:#f0b429">Обзор</button>
           <button type="button" class="nav-btn" data-tab="meta" style="--nav-accent:#58c4dc">Мета и билды</button>
           <button type="button" class="nav-btn" data-tab="team" style="--nav-accent:#56e37a">Команда</button>
           <button type="button" class="nav-btn" data-tab="matches" style="--nav-accent:#ff8b5c">Матчи</button>
           <button type="button" class="nav-btn" data-tab="draft" style="--nav-accent:#fb7185">Draft Simulator</button>
           <button type="button" class="nav-btn" data-tab="profile" style="--nav-accent:#a78bfa">Профиль</button>
-          <button type="button" class="nav-btn" data-tab="navigator" style="--nav-accent:#38bdf8">Навигатор</button>
           <button type="button" class="nav-btn" data-tab="settings" style="--nav-accent:#94a3b8">Настройки</button>
         </nav>
 
@@ -65,7 +65,11 @@
 
     <!-- Mobile Bottom Tab Bar (<= 860px) -->
     <nav class="mobile-bottom-nav" aria-label="Мобильная навигация">
-      <button type="button" class="mnav-btn active" data-tab="overview" style="--nav-accent:#f0b429">
+      <button type="button" class="mnav-btn active" data-tab="navigator" style="--nav-accent:#38bdf8">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
+        <span>Гид</span>
+      </button>
+      <button type="button" class="mnav-btn" data-tab="overview" style="--nav-accent:#f0b429">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
         <span>Обзор</span>
       </button>
@@ -89,10 +93,6 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
         <span>Профиль</span>
       </button>
-      <button type="button" class="mnav-btn" data-tab="navigator" style="--nav-accent:#38bdf8">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
-        <span>Гид</span>
-      </button>
       <button type="button" class="mnav-btn" data-tab="settings" style="--nav-accent:#94a3b8">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span>Настр.</span>
@@ -114,6 +114,6 @@
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container"></div>
 
-  <script type="module" src="/static/app.js?v=2.19"></script>
+  <script type="module" src="/static/app.js?v=2.20"></script>
 </body>
 </html>
