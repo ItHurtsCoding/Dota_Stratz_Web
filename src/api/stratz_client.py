@@ -329,17 +329,58 @@ class StratzClient:
     def fetch_hero_pro_build(
         self,
         hero_id: int,
-        bracket_basic: str = "DIVINE_IMMORTAL",
+        bracket_basic: str = "IMMORTAL",
         position_id: str = "POSITION_2",
     ) -> StratzCallResult:
         """
-        1 ОДИН комбинированный GraphQL запрос -> полный 7k+ / Pro билд героя:
-        винрейт/матчи + стартовые предметы + сапоги + кор-предметы с минутами + раскачка + таланты.
+        1 ОДИН комбинированный GraphQL запрос -> полный билд героя под ВЫБРАННЫЙ брекет:
+        винрейт/матчи (строго в выбранном ранге!) + стартовые предметы + сапоги + кор-предметы
+        с минутами + раскачка + таланты + матчапы + примеры хайскилл-игроков.
+        Поддерживает: IMMORTAL, DIVINE, ANCIENT, LEGEND, ARCHON, CRUSADER, GUARDIAN, HERALD,
+        OTHER (Herald..Ancient), DIVINE_IMMORTAL, LEGEND_ANCIENT, CRUSADER_ARCHON, HERALD_GUARDIAN, ALL.
         """
-        valid_basic = {"HERALD_GUARDIAN", "CRUSADER_ARCHON", "LEGEND_ANCIENT", "DIVINE_IMMORTAL", "ALL"}
-        b_basic = bracket_basic if bracket_basic in valid_basic else "DIVINE_IMMORTAL"
+        raw_b = (bracket_basic or "IMMORTAL").strip().upper()
 
+        # 1) Маппинг в точные bracketIds для winWeek (чтобы Divine показывал именно Divine WR, а не 7k+!)
+        win_ranks_map = {
+            "IMMORTAL": "IMMORTAL",
+            "DIVINE": "DIVINE",
+            "ANCIENT": "ANCIENT",
+            "LEGEND": "LEGEND",
+            "ARCHON": "ARCHON",
+            "CRUSADER": "CRUSADER",
+            "GUARDIAN": "GUARDIAN",
+            "HERALD": "HERALD",
+            "OTHER": "HERALD, GUARDIAN, CRUSADER, ARCHON, LEGEND, ANCIENT",
+            "DIVINE_IMMORTAL": "DIVINE, IMMORTAL",
+            "LEGEND_ANCIENT": "LEGEND, ANCIENT",
+            "CRUSADER_ARCHON": "CRUSADER, ARCHON",
+            "HERALD_GUARDIAN": "HERALD, GUARDIAN",
+            "ALL": "",
+        }
+        win_ranks = win_ranks_map.get(raw_b, "IMMORTAL")
+        win_bracket_arg = f", bracketIds: [{win_ranks}]" if win_ranks else ""
+
+        # 2) Маппинг в RankBracketBasicEnum для itemFullPurchase / ability / talent / matchUp
+        to_basic_map = {
+            "IMMORTAL": "DIVINE_IMMORTAL",
+            "DIVINE": "DIVINE_IMMORTAL",
+            "DIVINE_IMMORTAL": "DIVINE_IMMORTAL",
+            "ANCIENT": "LEGEND_ANCIENT",
+            "LEGEND": "LEGEND_ANCIENT",
+            "LEGEND_ANCIENT": "LEGEND_ANCIENT",
+            "OTHER": "LEGEND_ANCIENT",
+            "ARCHON": "CRUSADER_ARCHON",
+            "CRUSADER": "CRUSADER_ARCHON",
+            "CRUSADER_ARCHON": "CRUSADER_ARCHON",
+            "GUARDIAN": "HERALD_GUARDIAN",
+            "HERALD": "HERALD_GUARDIAN",
+            "HERALD_GUARDIAN": "HERALD_GUARDIAN",
+            "ALL": "ALL",
+        }
+        b_basic = to_basic_map.get(raw_b, "DIVINE_IMMORTAL")
         basic_arg = "" if b_basic == "ALL" else f"bracketBasicIds: [{b_basic}], "
+
         pos_arg = ""
         win_pos_arg = ""
         if position_id != "ALL":
@@ -347,17 +388,6 @@ class StratzClient:
                 raise ValueError(f"Неизвестная позиция: {position_id}")
             pos_arg = f"positionIds: [{position_id}]"
             win_pos_arg = f", positionIds: [{position_id}]"
-
-        # Маппинг RankBracketBasicEnum -> RankBracket для winWeek
-        basic_to_ranks = {
-            "HERALD_GUARDIAN": "HERALD, GUARDIAN",
-            "CRUSADER_ARCHON": "CRUSADER, ARCHON",
-            "LEGEND_ANCIENT": "LEGEND, ANCIENT",
-            "DIVINE_IMMORTAL": "DIVINE, IMMORTAL",
-        }
-        win_bracket_arg = (
-            f", bracketIds: [{basic_to_ranks[b_basic]}]" if b_basic in basic_to_ranks else ""
-        )
 
         common_args = f"heroId: {int(hero_id)}, {basic_arg}{pos_arg}".rstrip(", ")
 
@@ -621,6 +651,93 @@ class StratzClient:
                   itemId
                   time
                 }}
+              }}
+            }}
+          }}
+        }}
+        """
+        return self.execute_query(query)
+
+    def fetch_player_profile_bundle(
+        self,
+        steam_account_id: int,
+        game_mode: str = "ALL_PICK_RANKED",
+        matches_take: int = 30,
+        heroes_take: int = 40,
+    ) -> StratzCallResult:
+        """
+        1 ОДИН комбинированный GraphQL-запрос для вкладки «Профиль»:
+        данные аккаунта, общие счётчики, топ герои с KDA/IMP/GPM/XPM и последние 30 матчей игрока.
+        """
+        sid = int(steam_account_id)
+        safe_m = max(5, min(50, int(matches_take)))
+        safe_h = max(10, min(80, int(heroes_take)))
+        mode_arg = ""
+        if game_mode and game_mode != "ALL" and game_mode in GAME_MODES_BY_CODE:
+            mode_num = GAME_MODES_BY_CODE[game_mode].dota_mode_id
+            mode_arg = f"gameModeIds: [{mode_num}], "
+
+        query = f"""
+        query PlayerProfileBundle {{
+          player(steamAccountId: {sid}) {{
+            steamAccountId
+            steamAccount {{
+              id
+              name
+              avatar
+              seasonRank
+              isAnonymous
+              proSteamAccount {{
+                name
+              }}
+            }}
+            matchCount
+            winCount
+            heroesPerformance(request: {{ {mode_arg}take: 10000 }}, take: {safe_h}) {{
+              heroId
+              matchCount
+              winCount
+              imp
+              kDA
+              avgKills
+              avgDeaths
+              avgAssists
+              goldPerMinute
+              experiencePerMinute
+              lastPlayedDateTime
+            }}
+            matches(request: {{ {mode_arg}take: {safe_m} }}) {{
+              id
+              startDateTime
+              durationSeconds
+              didRadiantWin
+              gameMode
+              actualRank
+              players(steamAccountId: {sid}) {{
+                steamAccountId
+                isRadiant
+                isVictory
+                heroId
+                position
+                lane
+                imp
+                award
+                kills
+                deaths
+                assists
+                numLastHits
+                numDenies
+                networth
+                goldPerMinute
+                experiencePerMinute
+                heroDamage
+                towerDamage
+                item0Id
+                item1Id
+                item2Id
+                item3Id
+                item4Id
+                item5Id
               }}
             }}
           }}

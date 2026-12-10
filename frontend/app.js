@@ -27,6 +27,12 @@ const state = {
   teamSelectedSid: 0,
   teamPreviewHeroId: 0,
   teamSearch: "",
+  teamBracket: "AUTO", // "AUTO" (ранг игрока) | "IMMORTAL" | "DIVINE" | "ANCIENT" | "LEGEND" | "OTHER" | "ALL"
+  // Profile state (by SteamID64)
+  profileSteamId: (() => { try { return localStorage.getItem("dota_profile_sid") || ""; } catch { return ""; } })(),
+  profileHistory: (() => { try { return JSON.parse(localStorage.getItem("dota_profile_history") || "[]"); } catch { return []; } })(),
+  profileChartMetric: "rolling_wr", // "rolling_wr" | "imp" | "gpm"
+  profileData: null,
   // Matches state
   matchesSubview: "list", // "list" | "analytics"
   matchChartMode: "nw",   // "nw" | "wr" | "kills"
@@ -56,6 +62,7 @@ const state = {
     topHeroes: { key: "games", dir: "desc" },
     playerProfiles: { key: "matches", dir: "desc" },
     factors: { key: "confidence", dir: "desc" },
+    profileHeroes: { key: "match_count", dir: "desc" },
   },
 };
 
@@ -284,6 +291,7 @@ async function renderActiveTab() {
     else if (state.activeTab === "team") await renderTeam(view);
     else if (state.activeTab === "matches") await renderMatches(view);
     else if (state.activeTab === "draft") await renderDraft(view);
+    else if (state.activeTab === "profile") await renderProfile(view);
     else if (state.activeTab === "settings") await renderSettings(view);
   } catch (err) {
     view.innerHTML = `<div class="card text-red">Ошибка загрузки: ${esc(err.message)}</div>`;
@@ -479,7 +487,7 @@ async function renderOverview(view) {
     });
   });
   view.querySelectorAll("[data-open-hero]").forEach((el) => {
-    el.addEventListener("click", () => openHeroBuildsModal(Number(el.dataset.openHero), el.dataset.openPos || "AUTO"));
+    el.addEventListener("click", () => openHeroBuildsModal(Number(el.dataset.openHero), el.dataset.openPos || "AUTO", state.overviewRankTier));
   });
   view.querySelectorAll("[data-goto-team]").forEach((el) => {
     el.addEventListener("click", () => { state.teamSelectedSid = Number(el.dataset.gotoTeam); switchTab("team"); });
@@ -627,31 +635,57 @@ async function renderMeta(view) {
   });
   view.querySelectorAll("[data-open-hero]").forEach((el) => {
     const pos = state.metaPosition && state.metaPosition !== "ALL" ? state.metaPosition : "AUTO";
-    el.addEventListener("click", () => openHeroBuildsModal(Number(el.dataset.openHero), pos));
+    el.addEventListener("click", () => openHeroBuildsModal(Number(el.dataset.openHero), pos, state.metaBracket));
   });
   if (msc.is_refreshing) {
     setTimeout(() => { if (state.activeTab === "meta") renderMeta(view); }, 4500);
   }
 }
 
-async function openHeroBuildsModal(heroId, posId = "AUTO") {
+async function openHeroBuildsModal(heroId, posId = "AUTO", bracket = null) {
   const h = state.heroesById.get(heroId);
   const posLabels = { POSITION_1: "Carry", POSITION_2: "Mid", POSITION_3: "Offlane", POSITION_4: "Soft Support", POSITION_5: "Hard Support" };
+  const MODAL_BRACKETS = [
+    ["IMMORTAL", "Immortal 7k+"],
+    ["DIVINE", "Divine"],
+    ["ANCIENT", "Ancient"],
+    ["LEGEND", "Legend"],
+    ["OTHER", "Все остальные"],
+    ["ALL", "Все ранги"],
+  ];
+  const reqBracket = (bracket || state.overviewRankTier || "IMMORTAL").toUpperCase();
+  const reqBracketLbl = MODAL_BRACKETS.find((x) => x[0] === reqBracket)?.[1] || reqBracket;
   openModal(
-    `7k+ Гайд и сборки — ${h?.label || "Герой #" + heroId}`,
-    `<div class="loading-state">Загрузка актуального 7k+ гайда и примера про-игрока...</div>`
+    `Гайд и сборки (${reqBracketLbl}) — ${h?.label || "Герой #" + heroId}`,
+    `<div class="loading-state">Загрузка актуального гайда (${esc(reqBracketLbl)}) и примеров игр...</div>`
   );
   try {
     const data = await api(
-      `/api/meta/hero/${heroId}/builds?bracket=${encodeURIComponent(state.metaBracket)}&position=${encodeURIComponent(posId)}&game_mode=${encodeURIComponent(state.gameMode)}`
+      `/api/meta/hero/${heroId}/builds?bracket=${encodeURIComponent(reqBracket)}&position=${encodeURIComponent(posId)}&game_mode=${encodeURIComponent(state.gameMode)}`
     );
     const activePos = data.position_id || "POSITION_1";
+    const activeBracket = data.bracket_key || reqBracket;
+    const bracketLabel = data.bracket_label || reqBracketLbl;
     const shares = data.position_shares || [];
     const activeShare = shares.find((x) => x.position_id === activePos);
     const ci = data.cache_info || {};
     const pb = data.pro_build;
 
-    // 1. Позиционные вкладки (POS 1–5 с долей пиков и WR)
+    const titleEl = document.getElementById("modal-title");
+    if (titleEl) titleEl.textContent = `Гайд и сборки (${bracketLabel}) — ${h?.label || "Герой #" + heroId}`;
+
+    // 0. Переключатель ранга (брекета) прямо внутри карточки героя
+    const bracketTabsHtml = `
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:2px;">
+        <span class="muted-label" style="font-size:11px;font-weight:700;">Ранг статистики:</span>
+        <div class="pill-group" role="group" aria-label="Ранг статистики героя">
+          ${MODAL_BRACKETS.map(([code, lbl]) => `
+            <button type="button" class="pill-btn ${activeBracket === code ? "active" : ""}" data-hero-bracket-tab="${code}" style="padding:3px 8px;font-size:11px;">${esc(lbl)}</button>
+          `).join("")}
+        </div>
+      </div>`;
+
+    // 1. Позиционные вкладки (POS 1–5 с долей пиков и WR выбранного брекета)
     const posTabsHtml = shares.length ? `
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         ${shares.map((s) => `
@@ -663,15 +697,15 @@ async function openHeroBuildsModal(heroId, posId = "AUTO") {
         `).join("")}
       </div>` : "";
 
-    // 2. Шапка героя и статистики на выбранной позиции
+    // 2. Шапка героя и статистики строго на выбранной позиции и ранге
     const headHtml = `
       <div class="chip" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
         <div class="hero-cell">
           ${h?.icon ? `<img class="hero-icon-lg" src="${esc(h.icon)}" alt="" />` : ""}
           <div>
-            <div class="fw-800" style="font-size:15px;">${esc(h?.label || "Герой")} · <span class="text-cyan">${esc(posLabels[activePos] || activePos)}</span></div>
+            <div class="fw-800" style="font-size:15px;">${esc(h?.label || "Герой")} · <span class="text-cyan">${esc(posLabels[activePos] || activePos)}</span> <span class="badge" style="background:#1c2736;color:#f0b429;border:1px solid rgba(240,180,41,0.35);font-size:10.5px;margin-left:4px;">${esc(bracketLabel)}</span></div>
             <div class="muted-label" style="font-size:11.5px;">
-              ${pb ? `7k+ WR: <b style="color:${wrColor(pb.win_rate).txt}">${pb.win_rate.toFixed(1)}%</b> · ${fmtNum(pb.match_count)} матчей` : (activeShare?.win_rate != null ? `WR: <b>${activeShare.win_rate.toFixed(1)}%</b> · ${fmtNum(activeShare.match_count)} игр` : "Данные 7k+")}
+              ${pb ? `${esc(bracketLabel)} WR: <b style="color:${wrColor(pb.win_rate).txt}">${pb.win_rate.toFixed(1)}%</b> · ${fmtNum(pb.match_count)} матчей` : (activeShare?.win_rate != null ? `${esc(bracketLabel)} WR: <b style="color:${wrColor(activeShare.win_rate).txt}">${activeShare.win_rate.toFixed(1)}%</b> · ${fmtNum(activeShare.match_count)} игр` : `Данные ${esc(bracketLabel)}`)}
               ${activeShare ? ` · Доля роли: <b>${activeShare.share_pct.toFixed(0)}%</b>` : ""}
               ${activeShare?.tier ? ` · <span class="badge tier-${esc(activeShare.tier)}" style="padding:0 5px;">${esc(activeShare.tier)}</span>` : ""}
             </div>
@@ -713,8 +747,21 @@ async function openHeroBuildsModal(heroId, posId = "AUTO") {
         `).join("")}
       </div>` : "";
 
-    // 4. Сборки предметов (Стартовые + Core + Ситуативные + стадии Early/Late)
-    const renderItemsBlock = (title, items, showMin = true) => items?.length ? `
+    // 4. Сборки предметов (строгий фильтр ценности — без капель и дешёвых компонентов в кор/ситуативных!)
+    const renderStartingBlock = (items) => items?.length ? `
+      <div class="chip">
+        <div class="fw-700 text-gold" style="margin-bottom:8px;font-size:12px;">Стартовый закуп</div>
+        <div style="display:flex;flex-wrap:wrap;gap:7px;">
+          ${items.slice(0, 7).map((it) => `
+            <div style="display:flex;align-items:center;gap:6px;background:var(--card);border:1px solid var(--border);border-radius:6px;padding:5px 8px;" title="${esc(it.item_name)}">
+              <img class="item-icon" src="${esc(it.icon)}" alt="" />
+              <span style="font-size:12px;font-weight:600;">${esc(it.item_name)}</span>
+            </div>
+          `).join("")}
+        </div>
+      </div>` : "";
+
+    const renderItemsBlock = (title, items) => items?.length ? `
       <div class="chip">
         <div class="fw-700 text-gold" style="margin-bottom:8px;font-size:12px;">${title}</div>
         <div style="display:flex;flex-wrap:wrap;gap:7px;">
@@ -723,7 +770,7 @@ async function openHeroBuildsModal(heroId, posId = "AUTO") {
               <img class="item-icon" src="${esc(it.icon)}" alt="" />
               <div>
                 <div style="font-size:12px;font-weight:600;">${esc(it.item_name)}</div>
-                <div class="muted-label" style="font-size:10.5px;">${showMin && it.avg_minute ? `~${it.avg_minute}м · ` : ""}<span style="color:${wrColor(it.win_rate).txt}">${it.win_rate.toFixed(1)}%</span></div>
+                <div class="muted-label" style="font-size:10.5px;">${it.avg_minute ? `~${it.avg_minute}м · ` : ""}<span style="color:${wrColor(it.win_rate).txt}">${it.win_rate.toFixed(1)}%</span>${it.match_count ? ` · ${fmtNum(it.match_count)}` : ""}</div>
               </div>
             </div>
           `).join("")}
@@ -731,15 +778,16 @@ async function openHeroBuildsModal(heroId, posId = "AUTO") {
       </div>` : "";
 
     const itemsHtml = pb
-      ? renderItemsBlock("Стартовый закуп", pb.starting_items, false)
-        + renderItemsBlock("Ключевые предметы (Core 7k+)", pb.core_items, true)
-        + renderItemsBlock("Ситуативные предметы", pb.situational_items, true)
-      : renderItemsBlock("Ранняя игра (Early)", data.stages.early, true)
-        + renderItemsBlock("Ключевые предметы (Core)", data.stages.core, true)
-        + renderItemsBlock("Поздняя игра (Late)", data.stages.late, true);
+      ? renderStartingBlock(pb.starting_items)
+        + renderItemsBlock(`Ключевые предметы (${esc(bracketLabel)})`, pb.core_items)
+        + renderItemsBlock("Ситуативные предметы", pb.situational_items)
+      : renderItemsBlock("Ранняя игра (Early)", data.stages.early)
+        + renderItemsBlock("Ключевые предметы (Core)", data.stages.core)
+        + renderItemsBlock("Поздняя игра (Late)", data.stages.late);
 
-    // 5. Прокачка 1–10 и Таланты
-    const skillsHtml = pb && (pb.skill_order?.length || pb.talents?.length) ? `
+    // 5. Прокачка 1–10 и перевёрнутое Дерево талантов (25 / 20 / 15 / 10 — как в Dota 2!)
+    const sortedTalents = pb?.talents?.length ? [...pb.talents].sort((a, b) => Number(b.level) - Number(a.level)) : [];
+    const skillsHtml = pb && (pb.skill_order?.length || sortedTalents.length) ? `
       <div class="chip" style="display:flex;flex-direction:column;gap:8px;">
         ${pb.skill_order?.length ? `
           <div>
@@ -752,11 +800,11 @@ async function openHeroBuildsModal(heroId, posId = "AUTO") {
                 </div>`).join("")}
             </div>
           </div>` : ""}
-        ${pb.talents?.length ? `
+        ${sortedTalents.length ? `
           <div>
-            <div class="fw-700 text-cyan" style="margin-bottom:6px;font-size:12px;">Дерево талантов (10 / 15 / 20 / 25)</div>
+            <div class="fw-700 text-cyan" style="margin-bottom:6px;font-size:12px;">Дерево талантов (25 / 20 / 15 / 10)</div>
             <div style="display:flex;flex-direction:column;gap:5px;">
-              ${pb.talents.map((t) => `
+              ${sortedTalents.map((t) => `
                 <div style="display:grid;grid-template-columns:1fr 42px 1fr;gap:8px;font-size:11.5px;align-items:center;">
                   <div style="text-align:right;color:${t.left.pick_rate >= t.right.pick_rate ? "#f0b429" : "#94a3b8"}">${esc(t.left.name)} <b>(${t.left.pick_rate.toFixed(0)}%)</b></div>
                   <div class="badge" style="background:#233042;color:#f0b429;">${t.level}</div>
@@ -786,11 +834,14 @@ async function openHeroBuildsModal(heroId, posId = "AUTO") {
         ${renderMuCol("Лучшие союзники", mu.best_with, "#7dd3fc")}
       </div>` : "";
 
-    const bodyHtml = posTabsHtml + headHtml + examplesHtml + itemsHtml + skillsHtml + muHtml;
+    const bodyHtml = bracketTabsHtml + posTabsHtml + headHtml + examplesHtml + itemsHtml + skillsHtml + muHtml;
     const modalBody = document.getElementById("modal-body");
     modalBody.innerHTML = bodyHtml || `<div class="muted-label">Не удалось загрузить гайд для этого героя (проверьте STRATZ API ключ в Настройках).</div>`;
     modalBody.querySelectorAll("[data-hero-pos-tab]").forEach((btn) => {
-      btn.addEventListener("click", () => openHeroBuildsModal(heroId, btn.dataset.heroPosTab));
+      btn.addEventListener("click", () => openHeroBuildsModal(heroId, btn.dataset.heroPosTab, activeBracket));
+    });
+    modalBody.querySelectorAll("[data-hero-bracket-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => openHeroBuildsModal(heroId, activePos, btn.dataset.heroBracketTab));
     });
   } catch (err) {
     document.getElementById("modal-body").innerHTML = `<div class="text-red">${esc(err.message)}</div>`;
@@ -936,15 +987,27 @@ async function renderTeam(view) {
             <option value="hero_name:asc" ${state.sort.teamPool.key === "hero_name" ? "selected" : ""}>Герой А–Я</option>
           </select>
         </div>
+        <div class="filter-field">
+          <label class="muted-label" for="team-bracket-sel">Ранг гайдов:</label>
+          <select id="team-bracket-sel" class="select-input">
+            <option value="AUTO" ${state.teamBracket === "AUTO" ? "selected" : ""}>Ранг игрока (${esc(selPlayer.rank_bracket || "IMMORTAL")})</option>
+            <option value="IMMORTAL" ${state.teamBracket === "IMMORTAL" ? "selected" : ""}>Immortal 7k+</option>
+            <option value="DIVINE" ${state.teamBracket === "DIVINE" ? "selected" : ""}>Divine</option>
+            <option value="ANCIENT" ${state.teamBracket === "ANCIENT" ? "selected" : ""}>Ancient</option>
+            <option value="LEGEND" ${state.teamBracket === "LEGEND" ? "selected" : ""}>Legend</option>
+            <option value="OTHER" ${state.teamBracket === "OTHER" ? "selected" : ""}>Все остальные</option>
+            <option value="ALL" ${state.teamBracket === "ALL" ? "selected" : ""}>Все ранги</option>
+          </select>
+        </div>
         <button id="team-clear-pick" class="btn btn-ghost" ${selPlayer.selected_hero_id ? "" : "disabled"}>Сбросить пик</button>
       </div>
 
       ${preview ? `
         <div class="card" style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
-          <img class="hero-icon" style="width:62px;height:36px;" src="${esc(preview.icon)}" alt="" />
+          <img class="hero-icon" style="width:62px;height:36px;cursor:pointer;" src="${esc(preview.icon)}" alt="" data-team-open-guide="${preview.hero_id}" title="Открыть гайд и сборки на ранге" />
           <div style="min-width:210px;">
             <div style="display:flex;align-items:center;gap:8px;">
-              <span class="fw-800" style="font-size:15px;">${esc(preview.hero_name)}</span>
+              <span class="fw-800" style="font-size:15px;cursor:pointer;" data-team-open-guide="${preview.hero_id}">${esc(preview.hero_name)}</span>
               <span class="badge" style="background:#141e2b;color:${preview.verdict_color};border:1px solid ${preview.verdict_color};">${esc(preview.verdict_label)} · ${preview.score}/100</span>
             </div>
             <div class="muted-label" style="margin-top:3px;">${esc(preview.experience_label)} · ${esc(preview.meta_label)}</div>
@@ -952,9 +1015,12 @@ async function renderTeam(view) {
           <div style="flex:1;min-width:260px;font-size:12px;color:#cbd5e1;display:flex;flex-direction:column;gap:3px;">
             ${preview.highlights.map((h) => `<div>• ${esc(h)}</div>`).join("")}
           </div>
-          <button id="team-pick-preview" class="btn ${preview.is_picked ? "" : "btn-cyan"}" ${preview.is_picked ? "disabled" : ""}>
-            ${preview.is_picked ? "Выбран в пик" : "Выбрать в пик"}
-          </button>
+          <div class="toolbar-row" style="gap:6px;">
+            <button type="button" class="btn btn-gold" data-team-open-guide="${preview.hero_id}">Гайд и билд</button>
+            <button id="team-pick-preview" class="btn ${preview.is_picked ? "" : "btn-cyan"}" ${preview.is_picked ? "disabled" : ""}>
+              ${preview.is_picked ? "Выбран в пик" : "Выбрать в пик"}
+            </button>
+          </div>
         </div>` : ""}
 
       <div class="data-table-wrap">
@@ -967,6 +1033,7 @@ async function renderTeam(view) {
               ${sortTh("teamPool", "meta_win_rate", `В мете · POS ${selPlayer.slot}`)}
               ${sortTh("teamPool", "synergy_score", "Связка с командой")}
               ${sortTh("teamPool", "score", "Вердикт")}
+              <th style="width:74px;">Гайд</th>
             </tr>
           </thead>
           <tbody>
@@ -980,6 +1047,7 @@ async function renderTeam(view) {
                   : `<span class="text-muted" style="font-size:11.5px;" title="${r.role_fit === false ? `Не играется на POS ${selPlayer.slot} (${r.role_share_pct ?? 0}%) · Мейн: ${esc(r.main_role_name || "другая роль")}` : "Нет данных меты"}">${r.role_fit === false ? `Не POS ${selPlayer.slot}` : "—"}</span>`}</td>
                 <td style="color:${r.synergy_short.startsWith("В стаке тяжело") ? "#ff7b7b" : (r.synergy_short.startsWith("Топ связка") || r.synergy_score >= 3 ? "#56e37a" : "#7dd3fc")};font-weight:600;">${esc(r.synergy_short)}</td>
                 <td class="fw-700" style="color:${r.verdict_color};">${esc(r.verdict_label)} <span class="muted-label" style="font-size:11px;">(${r.score})</span></td>
+                <td><button type="button" class="btn btn-sm btn-ghost" data-team-open-guide="${r.hero_id}" data-team-guide-fit="${r.role_fit !== false ? "1" : "0"}" title="Открыть гайд и сборки героя">Билд</button></td>
               </tr>
             `).join("")}
           </tbody>
@@ -1077,8 +1145,23 @@ async function renderTeam(view) {
     await refreshBootstrap();
     renderTeam(view);
   });
+  view.querySelector("#team-bracket-sel")?.addEventListener("change", (e) => {
+    state.teamBracket = e.target.value;
+    renderTeam(view);
+  });
+  view.querySelectorAll("[data-team-open-guide]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const hid = Number(el.dataset.teamOpenGuide);
+      const effBracket = state.teamBracket !== "AUTO" ? state.teamBracket : (selPlayer?.rank_bracket || state.overviewRankTier || "IMMORTAL");
+      const rowMatch = rows.find((r) => r.hero_id === hid);
+      const effPos = (rowMatch && rowMatch.role_fit !== false && selPlayer?.slot >= 1 && selPlayer?.slot <= 5) ? `POSITION_${selPlayer.slot}` : "AUTO";
+      openHeroBuildsModal(hid, effPos, effBracket);
+    });
+  });
   view.querySelectorAll("[data-pool-hero]").forEach((tr) => {
-    tr.addEventListener("click", () => {
+    tr.addEventListener("click", (e) => {
+      if (e.target.closest("button")) return;
       state.teamPreviewHeroId = Number(tr.dataset.poolHero);
       renderTeam(view);
     });
@@ -3012,6 +3095,393 @@ async function renderDraft(view) {
       toast(rep.message, rep.ok ? "ok" : "err");
       renderDraft(view);
     } catch (err) { toast(err.message, "err"); }
+  });
+}
+
+// ------------------------------------------------------------------
+// 5.5. INDIVIDUAL PLAYER PROFILE & PROGRESS (STEAMID64)
+// ------------------------------------------------------------------
+function saveProfileHistoryEntry(entry) {
+  try {
+    const clean = (state.profileHistory || []).filter((x) => String(x.steam64) !== String(entry.steam64));
+    clean.unshift(entry);
+    state.profileHistory = clean.slice(0, 8);
+    localStorage.setItem("dota_profile_history", JSON.stringify(state.profileHistory));
+    localStorage.setItem("dota_profile_sid", String(entry.steam64));
+  } catch {}
+}
+
+function buildProfileProgressChartSvg(points, metric) {
+  if (!points || points.length < 2) {
+    return `<div class="muted-label" style="padding:18px;text-align:center;">Недостаточно недавних матчей для графика прогресса (нужно минимум 2).</div>`;
+  }
+  const W = 720, H = 190, padL = 42, padR = 16, padT = 16, padB = 26;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const vals = points.map((p) => Number(p[metric] ?? 0));
+  let minV, maxV, refVal, unit, lineCol;
+  if (metric === "rolling_wr") {
+    minV = 0; maxV = 100; refVal = 50; unit = "%"; lineCol = "#a78bfa";
+  } else if (metric === "imp") {
+    const lo = Math.min(-15, ...vals), hi = Math.max(15, ...vals);
+    minV = Math.floor(lo / 5) * 5; maxV = Math.ceil(hi / 5) * 5; refVal = 0; unit = ""; lineCol = "#58c4dc";
+  } else {
+    const lo = Math.min(250, ...vals), hi = Math.max(650, ...vals);
+    minV = Math.floor(lo / 50) * 50; maxV = Math.ceil(hi / 50) * 50;
+    refVal = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length); unit = ""; lineCol = "#f0b429";
+  }
+  const span = Math.max(1, maxV - minV);
+  const xOf = (i) => padL + (i / Math.max(1, points.length - 1)) * plotW;
+  const yOf = (v) => padT + (1 - (v - minV) / span) * plotH;
+  const refY = yOf(refVal);
+
+  const linePts = points.map((p, i) => `${xOf(i).toFixed(1)},${yOf(Number(p[metric] ?? 0)).toFixed(1)}`).join(" ");
+  const areaPts = `${xOf(0).toFixed(1)},${(padT + plotH).toFixed(1)} ${linePts} ${xOf(points.length - 1).toFixed(1)},${(padT + plotH).toFixed(1)}`;
+  const midV = Math.round((minV + maxV) / 2);
+
+  return `
+    <div style="position:relative;width:100%;overflow-x:auto;">
+      <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;max-height:210px;display:block;">
+        <defs>
+          <linearGradient id="profGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${lineCol}" stop-opacity="0.32" />
+            <stop offset="100%" stop-color="${lineCol}" stop-opacity="0.02" />
+          </linearGradient>
+        </defs>
+        ${[minV, midV, maxV].map((gv) => `
+          <line x1="${padL}" y1="${yOf(gv).toFixed(1)}" x2="${W - padR}" y2="${yOf(gv).toFixed(1)}" stroke="rgba(148,163,184,0.14)" stroke-width="1" />
+          <text x="${padL - 6}" y="${(yOf(gv) + 3.5).toFixed(1)}" text-anchor="end" fill="#94a3b8" font-size="10">${gv}${unit}</text>
+        `).join("")}
+        <line x1="${padL}" y1="${refY.toFixed(1)}" x2="${W - padR}" y2="${refY.toFixed(1)}" stroke="rgba(240,180,41,0.45)" stroke-dasharray="4 4" stroke-width="1.2" />
+        <polygon points="${areaPts}" fill="url(#profGrad)" />
+        <polyline points="${linePts}" fill="none" stroke="${lineCol}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" />
+        ${points.map((p, i) => {
+          const cx = xOf(i).toFixed(1);
+          const cy = yOf(Number(p[metric] ?? 0)).toFixed(1);
+          const col = p.is_victory ? "#56e37a" : "#ff7b7b";
+          const tip = `#${p.idx} ${p.hero_name} (${p.is_victory ? "Победа" : "Поражение"}) · WR5: ${p.rolling_wr}% · IMP: ${p.imp >= 0 ? "+" : ""}${p.imp} · GPM: ${p.gpm}`;
+          return `<circle cx="${cx}" cy="${cy}" r="3.6" fill="${col}" stroke="#0d141e" stroke-width="1.2"><title>${esc(tip)}</title></circle>`;
+        }).join("")}
+        <text x="${padL}" y="${H - 6}" fill="#94a3b8" font-size="10">Раньше (#1)</text>
+        <text x="${W - padR}" y="${H - 6}" text-anchor="end" fill="#94a3b8" font-size="10">Последний матч (#${points.length})</text>
+      </svg>
+    </div>`;
+}
+
+async function renderProfile(view, forceRefresh = false) {
+  const roster = state.bootstrap?.roster || [];
+  const activeSid = (state.profileSteamId || "").trim();
+  let data = null;
+  let loadError = "";
+
+  if (activeSid) {
+    if (!forceRefresh && state.profileData && state.profileData._querySid === activeSid && state.profileData.game_mode === state.gameMode) {
+      data = state.profileData;
+    } else {
+      try {
+        data = await api(
+          `/api/profile?steam_id=${encodeURIComponent(activeSid)}&game_mode=${encodeURIComponent(state.gameMode)}&refresh=${forceRefresh ? "true" : "false"}`
+        );
+        data._querySid = activeSid;
+        state.profileData = data;
+        saveProfileHistoryEntry({
+          steam64: data.player.steam_id64,
+          name: data.player.persona_name,
+          rank: data.player.rank,
+        });
+      } catch (err) {
+        loadError = err.message || "Не удалось загрузить профиль.";
+        state.profileData = null;
+      }
+    }
+  }
+
+  const historyList = state.profileHistory || [];
+  const p = data?.player;
+  const pr = data?.progress;
+  const ci = data?.cache_info;
+
+  const heroGetters = {
+    hero_name: (r) => r.hero_name,
+    match_count: (r) => r.match_count,
+    win_rate: (r) => r.win_rate,
+    kda: (r) => r.kda,
+    imp: (r) => r.imp,
+    gpm: (r) => r.gpm,
+  };
+  const sortedHeroes = data ? sortList(data.top_heroes || [], state.sort.profileHeroes, heroGetters) : [];
+  const posShort = { POSITION_1: "POS 1 · Carry", POSITION_2: "POS 2 · Mid", POSITION_3: "POS 3 · Offlane", POSITION_4: "POS 4 · Soft Sup", POSITION_5: "POS 5 · Hard Sup" };
+
+  view.innerHTML = `
+    <div class="page-header">
+      <div>
+        <div class="section-title" style="color:#a78bfa;">Профиль и индивидуальный прогресс</div>
+        <div class="muted-label">Отслеживание личной статистики, формы, графика прогресса и пула героев по SteamID64 — можно менять игрока в любой момент</div>
+      </div>
+      ${p ? `
+        <div class="toolbar-row">
+          <button type="button" id="prof-refresh-btn" class="btn btn-cyan">Обновить профиль</button>
+          <button type="button" id="prof-switch-btn" class="btn">Сменить игрока</button>
+        </div>` : ""}
+    </div>
+
+    <!-- Поиск / смена игрока по SteamID64 -->
+    <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+      <form id="prof-search-form" class="toolbar-row" style="gap:8px;">
+        <input id="prof-steam-input" class="text-input" value="${esc(activeSid)}" placeholder="Введите SteamID64 (7656119...), Steam32 или ссылку STRATZ / Steam..." style="flex:1;min-width:240px;" autocomplete="off" />
+        <button type="submit" class="btn btn-primary">Загрузить профиль</button>
+      </form>
+
+      ${historyList.length ? `
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span class="muted-label" style="font-size:11px;">Недавние:</span>
+          ${historyList.map((h) => `
+            <span class="badge" style="display:inline-flex;align-items:center;gap:6px;background:${String(h.steam64) === String(p?.steam_id64 || "") ? "#2c1e4a" : "#182230"};color:${String(h.steam64) === String(p?.steam_id64 || "") ? "#d8b4fe" : "#cbd5e1"};border:1px solid ${String(h.steam64) === String(p?.steam_id64 || "") ? "#a78bfa" : "var(--border)"};padding:4px 8px;cursor:pointer;" data-prof-pick="${esc(h.steam64)}">
+              <span>${esc(h.name)}</span>
+              <span class="muted-label" style="font-size:10px;">${esc(h.rank || "")}</span>
+              <button type="button" data-prof-del-hist="${esc(h.steam64)}" style="background:none;border:none;color:#94a3b8;cursor:pointer;padding:0 2px;font-size:11px;" title="Убрать из недавних">✕</button>
+            </span>
+          `).join("")}
+        </div>` : ""}
+
+      ${roster.length ? `
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span class="muted-label" style="font-size:11px;">Игроки команды:</span>
+          ${roster.map((m) => `
+            <button type="button" class="btn btn-sm ${String(m.steam_id64) === String(p?.steam_id64 || "") ? "btn-cyan" : "btn-ghost"}" data-prof-pick="${esc(m.steam_id64)}">
+              ${m.slot >= 1 && m.slot <= 5 ? `POS ${m.slot} · ` : ""}${esc(m.custom_name)}
+            </button>
+          `).join("")}
+        </div>` : ""}
+    </div>
+
+    ${loadError ? `<div class="card text-red">Ошибка: ${esc(loadError)}</div>` : ""}
+
+    ${!p && !loadError ? `
+      <div class="card" style="padding:26px;text-align:center;display:flex;flex-direction:column;gap:8px;align-items:center;">
+        <div class="fw-800" style="font-size:16px;">Введите SteamID64 игрока выше</div>
+        <div class="muted-label" style="max-width:520px;">
+          Поддерживаются 17-значный <b>SteamID64</b> (например, <code>76561198258001353</code>), Dota Friend ID (Steam32) или ссылка на профиль Steam / STRATZ / Dotabuff.
+          Или выберите любого игрока команды в один клик выше.
+        </div>
+      </div>` : ""}
+
+    ${p ? `
+      <!-- Шапка игрока -->
+      <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;border-left:3px solid #a78bfa;">
+        <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+          ${p.avatar ? `<img class="avatar-img" style="width:62px;height:62px;" src="${esc(p.avatar)}" alt="" />` : `<div class="avatar-img" style="width:62px;height:62px;"></div>`}
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="fw-800" style="font-size:20px;">${esc(p.persona_name)}</span>
+              ${p.pro_name ? `<span class="badge" style="background:#3b2a08;color:#facc15;border:1px solid #a16207;">PRO · ${esc(p.pro_name)}</span>` : ""}
+              <span class="badge" style="background:#1c2736;color:#7dd3fc;border:1px solid var(--border);padding:3px 9px;">${esc(p.rank)}${p.mmr_est ? ` · ~${fmtNum(p.mmr_est)} MMR` : ""}</span>
+              ${p.is_anonymous ? `<span class="badge" style="background:#3b171b;color:#ff7b7b;">Скрытая история Dota 2</span>` : ""}
+            </div>
+            <div class="muted-label" style="margin-top:4px;font-size:12px;">
+              Steam64: <b>${esc(p.steam_id64)}</b> · Friend ID: <b>${p.steam_account_id}</b> ·
+              Всего матчей: <b>${fmtNum(p.total_matches)}</b> (<span style="color:${wrColor(p.total_wr).txt};font-weight:700;">${p.total_wr.toFixed(1)}% WR</span>) ·
+              В выбранном режиме: <b>${fmtNum(p.mode_matches)}</b> (<span style="color:${wrColor(p.mode_wr).txt};font-weight:700;">${p.mode_wr.toFixed(1)}% WR</span>)
+            </div>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+          <a href="${esc(p.stratz_url)}" target="_blank" rel="noopener" class="btn btn-sm btn-ghost" style="text-decoration:none;">Открыть на STRATZ ↗</a>
+          <span class="muted-label" style="font-size:11px;">${ci?.cached ? "Локальный кэш" : "Свежие данные STRATZ"} · ${esc(ci?.age_label || "")}</span>
+        </div>
+      </div>
+
+      <!-- 6 KPI-карточек прогресса -->
+      <div class="grid-3">
+        <div class="card">
+          <div class="kpi-title">Прогресс (последние 10 / ${pr.recent_matches} игр)</div>
+          <div style="display:flex;align-items:baseline;gap:8px;">
+            <span class="kpi-value" style="color:${pr.recent_matches ? wrColor(pr.last10_wr).txt : "var(--text-muted)"}">${pr.recent_matches ? `${pr.last10_wr.toFixed(0)}% WR` : "—"}</span>
+            ${pr.recent_matches >= 5 ? `<span class="badge" style="background:${pr.wr_trend >= 0 ? "#133624" : "#3b171b"};color:${pr.wr_trend >= 0 ? "#56e37a" : "#ff7b7b"};">${pr.wr_trend >= 0 ? "+" : ""}${pr.wr_trend.toFixed(1)}% тренд</span>` : ""}
+          </div>
+          <div class="kpi-sub">
+            За ${pr.recent_matches} игр: ${pr.recent_wins}В–${pr.recent_losses}П (${pr.recent_wr.toFixed(1)}%) ·
+            ${pr.streak.map((x) => `<span style="color:${x === "W" ? "#56e37a" : "#ff7b7b"};font-weight:800;margin-right:2px;">${x}</span>`).join("")}
+          </div>
+        </div>
+        <div class="card">
+          <div class="kpi-title">Средний IMP и импакт</div>
+          <div class="kpi-value" style="color:${pr.avg_imp >= 2 ? "#56e37a" : pr.avg_imp <= -2 ? "#ff7b7b" : "#58c4dc"}">${pr.avg_imp >= 0 ? "+" : ""}${pr.avg_imp.toFixed(1)}</div>
+          <div class="kpi-sub">Урон по героям: ${(pr.avg_hero_damage / 1000).toFixed(1)}k · По вышкам: ${(pr.avg_tower_damage / 1000).toFixed(1)}k</div>
+        </div>
+        <div class="card">
+          <div class="kpi-title">Средний KDA и фарм</div>
+          <div class="kpi-value text-cyan">${pr.avg_kda.toFixed(2)} KDA</div>
+          <div class="kpi-sub">${pr.avg_kills}/${pr.avg_deaths}/${pr.avg_assists} · GPM ${pr.avg_gpm} / XPM ${pr.avg_xpm} · LH ${pr.avg_lh}</div>
+        </div>
+      </div>
+
+      <!-- График прогресса + Разбивка по 5 позициям -->
+      <div class="grid-2">
+        <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+          <div class="page-header" style="gap:8px;flex-wrap:wrap;">
+            <span class="section-title" style="font-size:14px;">Динамика прогресса (${pr.recent_matches} игр)</span>
+            <div class="pill-group">
+              <button type="button" class="pill-btn ${state.profileChartMetric === "rolling_wr" ? "active" : ""}" data-prof-metric="rolling_wr" style="font-size:11px;padding:3px 8px;">WR (5 игр)</button>
+              <button type="button" class="pill-btn ${state.profileChartMetric === "imp" ? "active" : ""}" data-prof-metric="imp" style="font-size:11px;padding:3px 8px;">IMP</button>
+              <button type="button" class="pill-btn ${state.profileChartMetric === "gpm" ? "active" : ""}" data-prof-metric="gpm" style="font-size:11px;padding:3px 8px;">GPM</button>
+            </div>
+          </div>
+          ${buildProfileProgressChartSvg(data.chart_points, state.profileChartMetric)}
+        </div>
+
+        <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+          <div class="page-header">
+            <span class="section-title" style="font-size:14px;">Результаты по позициям (последние ${pr.recent_matches} игр)</span>
+            ${pr.best_role_matches ? `<span class="badge" style="background:#1c2736;color:#56e37a;">Основная: ${esc(pr.best_role)} (${pr.best_role_wr.toFixed(0)}%)</span>` : ""}
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            ${(data.positions || []).map((pos) => {
+              const r = ROLE_META[pos.slot];
+              const share = pr.recent_matches ? Math.round((pos.matches / pr.recent_matches) * 100) : 0;
+              return `
+                <div style="display:flex;flex-direction:column;gap:3px;">
+                  <div style="display:flex;justify-content:space-between;font-size:12px;">
+                    <span class="fw-700" style="color:${r.accent};">POS ${pos.slot} · ${r.name}</span>
+                    <span>
+                      ${pos.matches > 0
+                        ? `<b style="color:${wrColor(pos.win_rate).txt}">${pos.win_rate.toFixed(0)}% WR</b> · ${pos.matches} игр (${share}%) · IMP ${pos.avg_imp >= 0 ? "+" : ""}${pos.avg_imp} · GPM ${pos.avg_gpm}`
+                        : `<span class="text-muted">0 игр</span>`}
+                    </span>
+                  </div>
+                  <div class="bar-track"><div class="bar-fill" style="width:${pos.matches ? Math.max(4, share) : 0}%;background:${r.accent};"></div></div>
+                </div>`;
+            }).join("")}
+          </div>
+        </div>
+      </div>
+
+      <!-- Топ герои игрока -->
+      <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="page-header">
+          <span class="section-title" style="font-size:15px;">Лучшие герои игрока (${sortedHeroes.length})</span>
+          <span class="muted-label">Клик по герою → гайд и сборки на ранге ${esc(p.rank_bracket)}</span>
+        </div>
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                ${sortTh("profileHeroes", "hero_name", "Герой", "asc")}
+                ${sortTh("profileHeroes", "match_count", "Матчи")}
+                ${sortTh("profileHeroes", "win_rate", "Винрейт")}
+                ${sortTh("profileHeroes", "kda", "KDA")}
+                ${sortTh("profileHeroes", "imp", "Ср. IMP")}
+                ${sortTh("profileHeroes", "gpm", "GPM / XPM")}
+              </tr>
+            </thead>
+            <tbody>
+              ${sortedHeroes.length ? sortedHeroes.map((h) => `
+                <tr style="cursor:pointer;" data-prof-open-hero="${h.hero_id}">
+                  <td><div class="hero-cell"><img class="hero-icon" src="${esc(h.icon)}" alt="" /><span>${esc(h.hero_name)}</span></div></td>
+                  <td class="fw-700">${h.match_count} <span class="muted-label">(${h.win_count}В)</span></td>
+                  <td>${renderWrBar(h.win_rate, false)}</td>
+                  <td class="fw-700">${h.kda.toFixed(2)} <span class="muted-label" style="font-size:11px;">(${h.avg_kills}/${h.avg_deaths}/${h.avg_assists})</span></td>
+                  <td class="fw-700" style="color:${h.imp >= 1 ? "#56e37a" : h.imp <= -1 ? "#ff7b7b" : "#94a3b8"}">${h.imp >= 0 ? "+" : ""}${h.imp.toFixed(1)}</td>
+                  <td class="text-muted">${h.gpm} / ${h.xpm}</td>
+                </tr>
+              `).join("") : `<tr><td colspan="6" class="muted-label">Нет открытой статистики героев в этом режиме.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Последние матчи игрока -->
+      <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="page-header">
+          <span class="section-title" style="font-size:15px;">Последние матчи (${(data.recent_matches || []).length})</span>
+          <span class="muted-label">Режим: ${esc(state.gameMode)}</span>
+        </div>
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Герой</th>
+                <th>Исход</th>
+                <th>Роль</th>
+                <th>K / D / A</th>
+                <th>GPM / XPM</th>
+                <th>IMP</th>
+                <th>Предметы</th>
+                <th>Длит. / Дата</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              ${(data.recent_matches || []).length ? data.recent_matches.map((m) => `
+                <tr>
+                  <td><div class="hero-cell" style="cursor:pointer;" data-prof-open-hero="${m.hero_id}" data-prof-open-pos="${esc(m.position || "AUTO")}"><img class="hero-icon" src="${esc(m.hero_icon)}" alt="" /><span>${esc(m.hero_name)}</span></div></td>
+                  <td><span class="badge" style="background:${m.is_victory ? "#133624" : "#3b171b"};color:${m.is_victory ? "#56e37a" : "#ff7b7b"};">${m.is_victory ? "Победа" : "Поражение"}</span></td>
+                  <td class="muted-label" style="font-size:11.5px;">${esc(posShort[m.position] || "—")}</td>
+                  <td class="fw-700">${m.kills}/${m.deaths}/${m.assists}</td>
+                  <td class="text-muted">${m.gpm} / ${m.xpm}</td>
+                  <td class="fw-700" style="color:${m.imp >= 0 ? "#56e37a" : "#ff7b7b"}">${m.imp >= 0 ? "+" : ""}${m.imp}</td>
+                  <td>
+                    <div style="display:flex;gap:3px;flex-wrap:nowrap;">
+                      ${(m.items || []).map((it) => `<img class="item-icon" src="${esc(it.icon)}" title="${esc(it.item_name)}" alt="" />`).join("")}
+                    </div>
+                  </td>
+                  <td class="muted-label" style="font-size:11.5px;">${fmtDur(m.duration_seconds)} · ${fmtDate(m.start_timestamp)}</td>
+                  <td><a href="${esc(m.stratz_url)}" target="_blank" rel="noopener" class="btn btn-sm btn-ghost" style="text-decoration:none;">↗</a></td>
+                </tr>
+              `).join("") : `<tr><td colspan="9" class="muted-label">Матчи не найдены (возможно, история матчей скрыта в настройках Dota 2).</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    ` : ""}
+  `;
+
+  view.querySelector("#prof-search-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const val = (view.querySelector("#prof-steam-input")?.value || "").trim();
+    if (!val) return toast("Введите SteamID64 или ссылку профиля!", "err");
+    state.profileSteamId = val;
+    state.profileData = null;
+    renderProfile(view, false);
+  });
+  view.querySelector("#prof-refresh-btn")?.addEventListener("click", () => {
+    renderProfile(view, true);
+  });
+  view.querySelector("#prof-switch-btn")?.addEventListener("click", () => {
+    const inp = view.querySelector("#prof-steam-input");
+    if (inp) { inp.value = ""; inp.focus(); }
+  });
+  view.querySelectorAll("[data-prof-pick]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      if (e.target.closest("[data-prof-del-hist]")) return;
+      state.profileSteamId = el.dataset.profPick;
+      state.profileData = null;
+      renderProfile(view, false);
+    });
+  });
+  view.querySelectorAll("[data-prof-del-hist]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const target = btn.dataset.profDelHist;
+      state.profileHistory = (state.profileHistory || []).filter((x) => String(x.steam64) !== String(target));
+      try { localStorage.setItem("dota_profile_history", JSON.stringify(state.profileHistory)); } catch {}
+      renderProfile(view, false);
+    });
+  });
+  view.querySelectorAll("[data-prof-metric]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.profileChartMetric = btn.dataset.profMetric;
+      renderProfile(view, false);
+    });
+  });
+  wireSortHeaders(view, "profileHeroes", () => renderProfile(view, false));
+  view.querySelectorAll("[data-prof-open-hero]").forEach((el) => {
+    el.addEventListener("click", () => {
+      openHeroBuildsModal(
+        Number(el.dataset.profOpenHero),
+        el.dataset.profOpenPos || "AUTO",
+        p?.rank_bracket || state.overviewRankTier || "IMMORTAL"
+      );
+    });
   });
 }
 

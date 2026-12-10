@@ -42,6 +42,7 @@ ELITE_PUSH_HERO_IDS: set[int] = {
     43,   # Death Prophet
     45,   # Pugna
     46,   # Templar Assassin
+    47,   # Viper (Aghanim's Shard Poison Attack по вышкам)
     48,   # Luna
     49,   # Dragon Knight
     52,   # Leshrac

@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 import requests
 
-from src.api.stratz_client import StratzClient
+from src.api.stratz_client import StratzClient, StratzError
 from src.api.valve_client import ValveDatafeedClient
 from src.config import (
     APP_VERSION,
@@ -56,7 +56,12 @@ from src.services.draft_ml_model import predict_draft_win_probability
 from src.services.draft_recommender import recommend_picks_for_slot
 from src.services.match_analyzer import analyze_match_detailed, compute_team_error_analytics
 from src.services.stats_hypothesis import resolve_team_lanes, run_team_hypothesis_tests
-from src.services.sync_service import SyncService
+from src.services.sync_service import (
+    BUILD_TIMELINE_EXCLUDE_SLUGS,
+    DROPPED_ALWAYS_ITEM_IDS,
+    DROPPED_ALWAYS_ITEM_SLUGS,
+    SyncService,
+)
 from src.services.team_hero_ds import evaluate_player_pool_for_team
 
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
@@ -395,7 +400,7 @@ def create_app(
 
         members = db.get_team_members()
         member = next((m for m in members if m.steam_account_id == steam_account_id), None)
-        raw_url = member.avatar_url if member else ""
+        raw_url = (member.avatar_url if member else "") or db.get_meta(f"profile_avatar_{steam_account_id}", "")
         for url in _normalize_avatar_urls(raw_url):
             try:
                 resp = requests.get(
@@ -610,8 +615,10 @@ def create_app(
                             "avg_minute": bi.get("avg_minute", 0),
                             "icon": item_icon_url(bi.get("item_internal_name", "")),
                         }
-                        for bi in (e.build_items or [])[:5]
-                    ],
+                        for bi in (e.build_items or [])
+                        if (bi.get("item_internal_name") or "") not in BUILD_TIMELINE_EXCLUDE_SLUGS
+                        and int(bi.get("item_id") or 0) not in DROPPED_ALWAYS_ITEM_IDS
+                    ][:5],
                 }
                 for e in entries
             ]
@@ -728,16 +735,72 @@ def create_app(
             "rows": out,
         }
 
+    BRACKET_LABELS: dict[str, str] = {
+        "IMMORTAL": "Immortal 7k+",
+        "DIVINE": "Divine",
+        "ANCIENT": "Ancient",
+        "LEGEND": "Legend",
+        "ARCHON": "Archon",
+        "CRUSADER": "Crusader",
+        "GUARDIAN": "Guardian",
+        "HERALD": "Herald",
+        "OTHER": "Все остальные (Herald–Ancient)",
+        "DIVINE_IMMORTAL": "Divine – Immortal",
+        "LEGEND_ANCIENT": "Legend – Ancient",
+        "CRUSADER_ARCHON": "Crusader – Archon",
+        "HERALD_GUARDIAN": "Herald – Guardian",
+        "ALL": "Все ранги",
+    }
+
+    def _normalize_guide_bracket(raw_bracket: str) -> str:
+        b = (raw_bracket or "IMMORTAL").strip().upper()
+        if b in BRACKET_LABELS:
+            return b
+        return "IMMORTAL"
+
+    def _season_rank_to_bracket(season_rank: int | None) -> str:
+        if not season_rank or season_rank < 10:
+            return "IMMORTAL"
+        tier = int(season_rank) // 10
+        return {
+            1: "HERALD",
+            2: "GUARDIAN",
+            3: "CRUSADER",
+            4: "ARCHON",
+            5: "LEGEND",
+            6: "ANCIENT",
+            7: "DIVINE",
+        }.get(tier, "IMMORTAL")
+
     @app.get("/api/meta/hero/{hero_id}/builds")
     def api_hero_builds(
         hero_id: int,
-        bracket: str = "ALL",
+        bracket: str = "IMMORTAL",
         position: str = "AUTO",
         game_mode: str = "ALL_PICK_RANKED",
     ) -> dict[str, Any]:
-        # 1. Доли и статистика героя по всем 5 позициям (чтобы выбрать профильную роль и дать переключатель POS 1–5)
-        rm = db.get_overview_role_meta(game_mode=game_mode, limit_per_role=200)
-        if not any(rm.values()) and game_mode != "ALL_PICK_RANKED":
+        eff_mode = game_mode or "ALL_PICK_RANKED"
+        eff_bracket = _normalize_guide_bracket(bracket)
+        bracket_label = BRACKET_LABELS.get(eff_bracket, eff_bracket)
+
+        # 1. Доли и статистика героя по всем 5 позициям с учётом выбранного брекета
+        if eff_bracket == "DIVINE":
+            rm_key = f"{eff_mode}::DIVINE"
+        elif eff_bracket in ("OTHER", "ANCIENT", "LEGEND", "ARCHON", "CRUSADER", "GUARDIAN", "HERALD", "LEGEND_ANCIENT", "CRUSADER_ARCHON", "HERALD_GUARDIAN"):
+            rm_key = f"{eff_mode}::OTHER"
+        else:
+            rm_key = eff_mode
+
+        rm = db.get_overview_role_meta(game_mode=rm_key, limit_per_role=200)
+        if not any(rm.values()) and eff_bracket in ("DIVINE", "OTHER") and get_stratz_token() and db.get_heroes():
+            try:
+                sync_service.sync_overview_role_meta(game_mode=eff_mode, top_builds_per_role=5, rank_tier=eff_bracket)
+                rm = db.get_overview_role_meta(game_mode=rm_key, limit_per_role=200)
+            except Exception:
+                pass
+        if not any(rm.values()):
+            rm = db.get_overview_role_meta(game_mode=eff_mode, limit_per_role=200)
+        if not any(rm.values()) and eff_mode != "ALL_PICK_RANKED":
             rm = db.get_overview_role_meta(game_mode="ALL_PICK_RANKED", limit_per_role=200)
 
         pos_counts: dict[str, int] = {}
@@ -754,6 +817,13 @@ def create_app(
             e = pos_entry_map.get(pid)
             mc = pos_counts.get(pid, 0)
             sh = round((mc / tot_pos_g) * 100.0, 1) if tot_pos_g > 0 else 0.0
+            # Если в meta_stats есть точный срез для конкретного ранга (напр. Ancient / Legend / All) — берём WR оттуда
+            exact_wr = round(float(e.win_rate), 1) if e is not None else None
+            if eff_bracket in ("ANCIENT", "LEGEND", "ARCHON", "CRUSADER", "GUARDIAN", "HERALD", "ALL"):
+                m_rows = db.get_meta_stats(game_mode=eff_mode, bracket_id=eff_bracket, position_id=pid)
+                mr = next((x for x in m_rows if x.hero_id == hero_id), None)
+                if mr is not None and mr.match_count > 0:
+                    exact_wr = round(float(mr.win_rate), 1)
             position_shares.append(
                 {
                     "slot": idx_p,
@@ -761,7 +831,7 @@ def create_app(
                     "role_name": ROLE_LABELS[idx_p],
                     "match_count": mc,
                     "share_pct": sh,
-                    "win_rate": round(float(e.win_rate), 1) if e is not None else None,
+                    "win_rate": exact_wr,
                     "tier": str(e.tier) if e is not None else "",
                 }
             )
@@ -774,53 +844,55 @@ def create_app(
         else:
             eff_pos = "POSITION_1"
 
-        # 2. Локальный TTL-кэш (24ч) -> если нет или устарел, тихо парсим за 1 запрос STRATZ!
+        # 2. Локальный TTL-кэш (24ч) с ключом по точному брекету -> если нет или старая версия (<3), тихо парсим за 1 запрос STRATZ!
         pro_build, raw_payload, age_sec = db.get_hero_pro_build_bundle(
             hero_id=hero_id,
-            bracket_basic="DIVINE_IMMORTAL",
+            bracket_basic=eff_bracket,
             position_id=eff_pos,
             ttl_seconds=HERO_GUIDE_TTL_SEC,
         )
         auto_fetched = False
-        needs_fetch = (pro_build is None) or (int(raw_payload.get("guide_v") or 0) < 2)
+        needs_fetch = (pro_build is None) or (int(raw_payload.get("guide_v") or 0) < 3)
         if needs_fetch and get_stratz_token() and db.get_heroes():
-            lock_key = (int(hero_id), eff_pos)
+            lock_key = (int(hero_id), f"{eff_bracket}:{eff_pos}")
             with hero_guide_locks_guard:
                 lk = hero_guide_locks.setdefault(lock_key, threading.Lock())
             with lk:
                 pro_build, raw_payload, age_sec = db.get_hero_pro_build_bundle(
                     hero_id=hero_id,
-                    bracket_basic="DIVINE_IMMORTAL",
+                    bracket_basic=eff_bracket,
                     position_id=eff_pos,
                     ttl_seconds=HERO_GUIDE_TTL_SEC,
                 )
-                if (pro_build is None) or (int(raw_payload.get("guide_v") or 0) < 2):
+                if (pro_build is None) or (int(raw_payload.get("guide_v") or 0) < 3):
                     try:
                         rep = sync_service.sync_hero_pro_build(
                             hero_id=hero_id,
-                            bracket_basic="DIVINE_IMMORTAL",
+                            bracket_basic=eff_bracket,
                             position_id=eff_pos,
                         )
                         if rep.ok:
                             auto_fetched = True
                             pro_build, raw_payload, age_sec = db.get_hero_pro_build_bundle(
                                 hero_id=hero_id,
-                                bracket_basic="DIVINE_IMMORTAL",
+                                bracket_basic=eff_bracket,
                                 position_id=eff_pos,
                                 ttl_seconds=HERO_GUIDE_TTL_SEC,
                             )
                     except Exception:
                         pass
 
-        # 3. Стадии предметов (Early / Core / Late) из кэша сборок
-        rows = db.get_hero_item_builds(hero_id=hero_id, bracket_id="DIVINE_IMMORTAL", position_id=eff_pos, limit=40)
+        # 3. Стадии предметов (Early / Core / Late) из кэша сборок со строгим фильтром ценности (без капель и стартовой мелочи)
+        rows = db.get_hero_item_builds(hero_id=hero_id, bracket_id=eff_bracket, position_id=eff_pos, limit=40)
         if not rows:
-            rows = db.get_hero_item_builds(hero_id=hero_id, bracket_id=bracket, position_id=eff_pos, limit=40)
+            rows = db.get_hero_item_builds(hero_id=hero_id, bracket_id="DIVINE_IMMORTAL", position_id=eff_pos, limit=40)
         if not rows:
             rows = db.get_hero_item_builds(hero_id=hero_id, bracket_id="ALL", position_id="ALL", limit=40)
 
         stages: dict[str, list[dict[str, Any]]] = {"early": [], "core": [], "late": []}
         for it in rows:
+            if it.item_id in DROPPED_ALWAYS_ITEM_IDS or (it.item_internal_name or "") in BUILD_TIMELINE_EXCLUDE_SLUGS:
+                continue
             m = float(it.avg_minute or 0.0)
             st = "early" if m < 15.0 else ("core" if m <= 28.0 else "late")
             stages[st].append(
@@ -836,8 +908,11 @@ def create_app(
 
         pro_dict = None
         if pro_build:
+            sorted_talents = sorted(pro_build.talents, key=lambda t: int(t.level), reverse=True)
             pro_dict = {
                 "position_id": pro_build.position_id,
+                "bracket_key": eff_bracket,
+                "bracket_label": bracket_label,
                 "match_count": pro_build.match_count,
                 "win_rate": pro_build.win_rate,
                 "starting_items": [
@@ -846,26 +921,31 @@ def create_app(
                         "icon": item_icon_url(x.item_internal_name),
                         "win_rate": x.win_rate,
                     }
-                    for x in pro_build.starting_items[:7]
-                ],
+                    for x in pro_build.starting_items
+                    if x.item_id not in DROPPED_ALWAYS_ITEM_IDS and (x.item_internal_name or "") not in DROPPED_ALWAYS_ITEM_SLUGS
+                ][:7],
                 "core_items": [
                     {
                         "item_name": x.item_name,
                         "icon": item_icon_url(x.item_internal_name),
                         "avg_minute": round(x.avg_minute),
                         "win_rate": x.win_rate,
+                        "match_count": x.match_count,
                     }
-                    for x in pro_build.core_items[:9]
-                ],
+                    for x in pro_build.core_items
+                    if x.item_id not in DROPPED_ALWAYS_ITEM_IDS and (x.item_internal_name or "") not in BUILD_TIMELINE_EXCLUDE_SLUGS
+                ][:9],
                 "situational_items": [
                     {
                         "item_name": x.item_name,
                         "icon": item_icon_url(x.item_internal_name),
                         "avg_minute": round(x.avg_minute),
                         "win_rate": x.win_rate,
+                        "match_count": x.match_count,
                     }
-                    for x in pro_build.situational_items[:8]
-                ],
+                    for x in pro_build.situational_items
+                    if x.item_id not in DROPPED_ALWAYS_ITEM_IDS and (x.item_internal_name or "") not in BUILD_TIMELINE_EXCLUDE_SLUGS
+                ][:8],
                 "skill_order": [
                     {
                         "level": sk.level,
@@ -882,7 +962,7 @@ def create_app(
                         "left": {"name": t.left.label, "pick_rate": t.left.pick_pct, "win_rate": t.left.win_rate},
                         "right": {"name": t.right.label, "pick_rate": t.right.pick_pct, "win_rate": t.right.win_rate},
                     }
-                    for t in pro_build.talents
+                    for t in sorted_talents
                 ],
             }
 
@@ -947,6 +1027,8 @@ def create_app(
 
         return {
             "hero_id": hero_id,
+            "bracket_key": eff_bracket,
+            "bracket_label": bracket_label,
             "position_id": eff_pos,
             "position_shares": position_shares,
             "stages": stages,
@@ -980,6 +1062,8 @@ def create_app(
                 "slot": s.slot,
                 "role": ROLE_LABELS.get(s.slot, "Запас"),
                 "rank": format_season_rank(s.season_rank),
+                "season_rank": s.season_rank,
+                "rank_bracket": _season_rank_to_bracket(s.season_rank),
                 "match_count": s.match_count,
                 "win_rate": s.win_rate,
                 "avatar": avatar_icon_url(s.steam_account_id, s.avatar_url),
@@ -1602,6 +1686,322 @@ def create_app(
         for rec in d.get("recommendations", []):
             rec["hero_icon"] = hero_icon_url(rec.get("hero_internal_name", ""))
         return d
+
+    # ------------------------------------------------------------------
+    # 5.5. Individual Player Profile & Progress (by SteamID64 / Steam32)
+    # ------------------------------------------------------------------
+    PROFILE_CACHE_TTL_SEC = 15 * 60
+
+    @app.get("/api/profile")
+    def api_player_profile(
+        steam_id: str = Query(..., min_length=3),
+        game_mode: str = "ALL_PICK_RANKED",
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        try:
+            sid = normalize_steam_id32(steam_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+        eff_mode = game_mode or "ALL_PICK_RANKED"
+        cache_key = f"profile_cache_{sid}_{eff_mode}"
+        now_ts = time.time()
+        raw_player: dict[str, Any] | None = None
+        cached_age: int | None = None
+        from_cache = False
+
+        if not refresh:
+            raw_cached = db.get_meta(cache_key, "")
+            if raw_cached:
+                try:
+                    blob = json.loads(raw_cached)
+                    age = int(now_ts - float(blob.get("fetched_at") or 0))
+                    if age < PROFILE_CACHE_TTL_SEC and isinstance(blob.get("player"), dict):
+                        raw_player = blob["player"]
+                        cached_age = max(0, age)
+                        from_cache = True
+                except Exception:
+                    raw_player = None
+
+        if raw_player is None:
+            token = get_stratz_token()
+            if not token:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Для загрузки профиля нужен STRATZ API ключ (укажите его во вкладке «Настройки»).",
+                )
+            stratz = StratzClient(token=token)
+            try:
+                res = stratz.fetch_player_profile_bundle(
+                    steam_account_id=sid,
+                    game_mode=eff_mode,
+                    matches_take=30,
+                    heroes_take=40,
+                )
+                db.log_api_call("STRATZ", f"player.profile({sid},{eff_mode})", res.status_code, res.duration_ms, cost_units=1)
+                sync_service._save_rate_limit_headers(res.rate_limit_headers)
+            except StratzError as exc:
+                db.log_api_call("STRATZ", f"player.profile({sid},{eff_mode})", 0, 0, cost_units=1, error_message=str(exc))
+                raise HTTPException(status_code=502, detail=str(exc))
+            except Exception as exc:
+                db.log_api_call("STRATZ", f"player.profile({sid},{eff_mode})", 0, 0, cost_units=1, error_message=str(exc))
+                raise HTTPException(status_code=502, detail=f"Ошибка запроса STRATZ: {exc}")
+
+            raw_player = (res.data or {}).get("player")
+            if not raw_player or not raw_player.get("steamAccount"):
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Игрок Steam32={sid} (Steam64={steam_id32_to_64(sid)}) не найден в STRATZ.",
+                )
+            try:
+                db.set_meta(cache_key, json.dumps({"fetched_at": now_ts, "player": raw_player}, ensure_ascii=False))
+            except Exception:
+                pass
+            cached_age = 0
+
+        acc = raw_player.get("steamAccount") or {}
+        avatar_raw = str(acc.get("avatar") or "")
+        if avatar_raw:
+            try:
+                db.set_meta(f"profile_avatar_{sid}", avatar_raw)
+            except Exception:
+                pass
+
+        season_rank = acc.get("seasonRank")
+        rank_int = int(season_rank) if season_rank is not None else None
+        rank_label = format_season_rank(rank_int)
+        rank_bracket = _season_rank_to_bracket(rank_int)
+        _avg_m, mmr_est, _sp = compute_average_team_rank([rank_int] if rank_int else [])
+
+        heroes_by_id = {h.hero_id: h for h in db.get_heroes()}
+        items_by_id = {it.item_id: it for it in db.get_items(include_recipes=False)}
+
+        # Топ герои в выбранном режиме
+        raw_hp = raw_player.get("heroesPerformance") or []
+        top_heroes: list[dict[str, Any]] = []
+        mode_matches = 0
+        mode_wins = 0
+        for hr in raw_hp:
+            hid = int(hr.get("heroId") or 0)
+            mc = int(hr.get("matchCount") or 0)
+            wc = int(hr.get("winCount") or 0)
+            if hid <= 0 or mc <= 0:
+                continue
+            mode_matches += mc
+            mode_wins += wc
+            h_obj = heroes_by_id.get(hid)
+            top_heroes.append(
+                {
+                    "hero_id": hid,
+                    "hero_name": h_obj.label if h_obj else f"Hero #{hid}",
+                    "icon": hero_icon_url(h_obj.name) if h_obj else "",
+                    "match_count": mc,
+                    "win_count": wc,
+                    "win_rate": round((wc / mc) * 100.0, 1),
+                    "kda": round(float(hr.get("kDA") or 0.0), 2),
+                    "avg_kills": round(float(hr.get("avgKills") or 0.0), 1),
+                    "avg_deaths": round(float(hr.get("avgDeaths") or 0.0), 1),
+                    "avg_assists": round(float(hr.get("avgAssists") or 0.0), 1),
+                    "imp": round(float(hr.get("imp") or 0.0), 1),
+                    "gpm": int(round(float(hr.get("goldPerMinute") or 0.0))),
+                    "xpm": int(round(float(hr.get("experiencePerMinute") or 0.0))),
+                    "last_played": int(hr.get("lastPlayedDateTime") or 0),
+                }
+            )
+        top_heroes.sort(key=lambda x: (x["match_count"], x["win_rate"]), reverse=True)
+
+        total_matches = int(raw_player.get("matchCount") or 0)
+        total_wins = int(raw_player.get("winCount") or 0)
+        total_wr = round((total_wins / total_matches) * 100.0, 1) if total_matches > 0 else 0.0
+        mode_wr = round((mode_wins / mode_matches) * 100.0, 1) if mode_matches > 0 else total_wr
+
+        # Последние 30 матчей + расчёт прогресса
+        raw_matches = raw_player.get("matches") or []
+        recent_matches: list[dict[str, Any]] = []
+        pos_agg: dict[str, dict[str, float]] = {}
+
+        for m in raw_matches:
+            mid = int(m.get("id") or 0)
+            pls = m.get("players") or []
+            pl = next((p for p in pls if int(p.get("steamAccountId") or 0) == sid), pls[0] if pls else None)
+            if not mid or not pl:
+                continue
+            hid = int(pl.get("heroId") or 0)
+            h_obj = heroes_by_id.get(hid)
+            k = int(pl.get("kills") or 0)
+            d = int(pl.get("deaths") or 0)
+            a = int(pl.get("assists") or 0)
+            kda_v = round((k + a) / max(1, d), 2)
+            gpm = int(pl.get("goldPerMinute") or 0)
+            xpm = int(pl.get("experiencePerMinute") or 0)
+            imp = int(pl.get("imp") or 0)
+            is_vic = bool(pl.get("isVictory"))
+            pos = str(pl.get("position") or "")
+            if pos in ("POSITION_1", "POSITION_2", "POSITION_3", "POSITION_4", "POSITION_5"):
+                pa = pos_agg.setdefault(pos, {"m": 0.0, "w": 0.0, "imp": 0.0, "gpm": 0.0})
+                pa["m"] += 1
+                pa["w"] += 1 if is_vic else 0
+                pa["imp"] += imp
+                pa["gpm"] += gpm
+
+            it_list = []
+            for slot_i in range(6):
+                iid = int(pl.get(f"item{slot_i}Id") or 0)
+                if iid <= 0 or iid in DROPPED_ALWAYS_ITEM_IDS:
+                    continue
+                it_o = items_by_id.get(iid)
+                if it_o and it_o.name not in DROPPED_ALWAYS_ITEM_SLUGS:
+                    it_list.append({"item_name": it_o.label, "icon": item_icon_url(it_o.name)})
+
+            recent_matches.append(
+                {
+                    "match_id": mid,
+                    "start_timestamp": int(m.get("startDateTime") or 0),
+                    "duration_seconds": int(m.get("durationSeconds") or 0),
+                    "rank": format_season_rank(m.get("actualRank")),
+                    "hero_id": hid,
+                    "hero_name": h_obj.label if h_obj else f"Hero #{hid}",
+                    "hero_icon": hero_icon_url(h_obj.name) if h_obj else "",
+                    "position": pos,
+                    "is_victory": is_vic,
+                    "kills": k,
+                    "deaths": d,
+                    "assists": a,
+                    "kda": kda_v,
+                    "last_hits": int(pl.get("numLastHits") or 0),
+                    "denies": int(pl.get("numDenies") or 0),
+                    "gpm": gpm,
+                    "xpm": xpm,
+                    "networth": int(pl.get("networth") or 0),
+                    "hero_damage": int(pl.get("heroDamage") or 0),
+                    "tower_damage": int(pl.get("towerDamage") or 0),
+                    "imp": imp,
+                    "items": it_list,
+                    "stratz_url": f"https://stratz.com/matches/{mid}",
+                }
+            )
+
+        rec_n = len(recent_matches)
+        rec_w = sum(1 for x in recent_matches if x["is_victory"])
+        rec_wr = round((rec_w / rec_n) * 100.0, 1) if rec_n else 0.0
+        last10 = recent_matches[:10]
+        prev10 = recent_matches[10:20]
+        last10_wr = round(sum(1 for x in last10 if x["is_victory"]) / len(last10) * 100.0, 1) if last10 else 0.0
+        prev10_wr = round(sum(1 for x in prev10 if x["is_victory"]) / len(prev10) * 100.0, 1) if prev10 else None
+        wr_trend = round(last10_wr - (prev10_wr if prev10_wr is not None else mode_wr), 1) if last10 else 0.0
+
+        cur_streak_type = "W" if (recent_matches and recent_matches[0]["is_victory"]) else "L"
+        cur_streak_cnt = 0
+        for x in recent_matches:
+            if ("W" if x["is_victory"] else "L") == cur_streak_type:
+                cur_streak_cnt += 1
+            else:
+                break
+
+        # Хронологическая серия для графика прогресса (от старых к новым)
+        chrono = list(reversed(recent_matches))
+        chart_points: list[dict[str, Any]] = []
+        win_flags = [1 if x["is_victory"] else 0 for x in chrono]
+        win_sz = 5 if len(chrono) >= 8 else max(1, len(chrono))
+        for idx_c, xm in enumerate(chrono):
+            lo = max(0, idx_c - win_sz + 1)
+            seg = win_flags[lo : idx_c + 1]
+            r_wr = round(sum(seg) / len(seg) * 100.0, 1)
+            chart_points.append(
+                {
+                    "idx": idx_c + 1,
+                    "match_id": xm["match_id"],
+                    "hero_name": xm["hero_name"],
+                    "is_victory": xm["is_victory"],
+                    "rolling_wr": r_wr,
+                    "imp": xm["imp"],
+                    "gpm": xm["gpm"],
+                    "kda": xm["kda"],
+                    "ts": xm["start_timestamp"],
+                }
+            )
+
+        positions_out = []
+        for slot_i, pid in enumerate(("POSITION_1", "POSITION_2", "POSITION_3", "POSITION_4", "POSITION_5"), start=1):
+            pa = pos_agg.get(pid) or {"m": 0.0, "w": 0.0, "imp": 0.0, "gpm": 0.0}
+            cnt = int(pa["m"])
+            positions_out.append(
+                {
+                    "slot": slot_i,
+                    "position_id": pid,
+                    "role_name": ROLE_LABELS[slot_i],
+                    "matches": cnt,
+                    "wins": int(pa["w"]),
+                    "win_rate": round(pa["w"] / cnt * 100.0, 1) if cnt else 0.0,
+                    "avg_imp": round(pa["imp"] / cnt, 1) if cnt else 0.0,
+                    "avg_gpm": int(round(pa["gpm"] / cnt)) if cnt else 0,
+                }
+            )
+        best_pos = max(positions_out, key=lambda p: (p["matches"], p["win_rate"])) if any(p["matches"] > 0 for p in positions_out) else None
+
+        progress = {
+            "recent_matches": rec_n,
+            "recent_wins": rec_w,
+            "recent_losses": rec_n - rec_w,
+            "recent_wr": rec_wr,
+            "last10_wr": last10_wr,
+            "prev10_wr": prev10_wr,
+            "wr_trend": wr_trend,
+            "streak": ["W" if x["is_victory"] else "L" for x in last10],
+            "current_streak_type": cur_streak_type if recent_matches else "",
+            "current_streak_count": cur_streak_cnt,
+            "avg_kills": round(sum(x["kills"] for x in recent_matches) / rec_n, 1) if rec_n else 0.0,
+            "avg_deaths": round(sum(x["deaths"] for x in recent_matches) / rec_n, 1) if rec_n else 0.0,
+            "avg_assists": round(sum(x["assists"] for x in recent_matches) / rec_n, 1) if rec_n else 0.0,
+            "avg_kda": round(sum(x["kda"] for x in recent_matches) / rec_n, 2) if rec_n else 0.0,
+            "avg_imp": round(sum(x["imp"] for x in recent_matches) / rec_n, 1) if rec_n else 0.0,
+            "avg_gpm": int(round(sum(x["gpm"] for x in recent_matches) / rec_n)) if rec_n else 0,
+            "avg_xpm": int(round(sum(x["xpm"] for x in recent_matches) / rec_n)) if rec_n else 0,
+            "avg_hero_damage": int(round(sum(x["hero_damage"] for x in recent_matches) / rec_n)) if rec_n else 0,
+            "avg_tower_damage": int(round(sum(x["tower_damage"] for x in recent_matches) / rec_n)) if rec_n else 0,
+            "avg_lh": int(round(sum(x["last_hits"] for x in recent_matches) / rec_n)) if rec_n else 0,
+            "best_role": best_pos["role_name"] if best_pos else "—",
+            "best_role_wr": best_pos["win_rate"] if best_pos else 0.0,
+            "best_role_matches": best_pos["matches"] if best_pos else 0,
+        }
+
+        if cached_age is None or cached_age < 60:
+            cache_lbl = "только что"
+        else:
+            cache_lbl = f"{cached_age // 60} мин назад"
+
+        return {
+            "game_mode": eff_mode,
+            "player": {
+                "steam_account_id": sid,
+                "steam_id64": str(steam_id32_to_64(sid)),
+                "persona_name": str(acc.get("name") or f"Player #{sid}"),
+                "pro_name": str(((acc.get("proSteamAccount") or {}).get("name")) or ""),
+                "avatar": avatar_icon_url(sid, avatar_raw),
+                "rank": rank_label,
+                "season_rank": rank_int,
+                "rank_bracket": rank_bracket,
+                "mmr_est": mmr_est,
+                "is_anonymous": bool(acc.get("isAnonymous")),
+                "total_matches": total_matches,
+                "total_wins": total_wins,
+                "total_wr": total_wr,
+                "mode_matches": mode_matches,
+                "mode_wins": mode_wins,
+                "mode_wr": mode_wr,
+                "stratz_url": f"https://stratz.com/players/{sid}",
+            },
+            "progress": progress,
+            "chart_points": chart_points,
+            "positions": positions_out,
+            "top_heroes": top_heroes[:30],
+            "recent_matches": recent_matches,
+            "cache_info": {
+                "cached": from_cache,
+                "age_label": cache_lbl,
+                "ttl_minutes": PROFILE_CACHE_TTL_SEC // 60,
+            },
+        }
 
     # ------------------------------------------------------------------
     # 6. Settings & STRATZ Sync Actions

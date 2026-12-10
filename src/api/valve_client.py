@@ -124,7 +124,11 @@ class ValveDatafeedClient:
         return items, resp.status_code, duration_ms
 
     @staticmethod
-    def _format_talent_label(talent_entry: dict, ability_bonuses: dict[str, dict[str, str]]) -> str:
+    def _format_talent_label(
+        talent_entry: dict,
+        ability_bonuses: dict[str, dict[str, str]],
+        hero_sv_fallback: dict[str, str] | None = None,
+    ) -> str:
         """Подставляет числовые special_values и ability bonuses вместо {s:...} в русское описание таланта."""
         raw = str(talent_entry.get("name_loc") or talent_entry.get("name_english_loc") or talent_entry.get("name") or "")
         t_name = str(talent_entry.get("name") or "")
@@ -148,6 +152,8 @@ class ValveDatafeedClient:
             sv_map.setdefault(b_key, b_val)
             sv_map.setdefault(f"bonus_{b_key}", b_val)
 
+        fallback_low = {mk.lower(): mv for mk, mv in (hero_sv_fallback or {}).items()}
+
         def _repl(match: re.Match) -> str:
             k = match.group(1)
             if k in sv_map:
@@ -155,7 +161,6 @@ class ValveDatafeedClient:
             alt = k.replace("bonus_", "")
             if alt in sv_map:
                 return sv_map[alt]
-            # Регистронезависимый поиск
             low_map = {mk.lower(): mv for mk, mv in sv_map.items()}
             if k.lower() in low_map:
                 return low_map[k.lower()]
@@ -163,6 +168,10 @@ class ValveDatafeedClient:
                 return low_map[alt.lower()]
             if len(sv_map) == 1:
                 return next(iter(sv_map.values()))
+            if k.lower() in fallback_low:
+                return fallback_low[k.lower()]
+            if alt.lower() in fallback_low:
+                return fallback_low[alt.lower()]
             return match.group(0)
 
         formatted = re.sub(r"\{s:([^}]+)\}", _repl, raw)
@@ -193,10 +202,18 @@ class ValveDatafeedClient:
 
         # Собираем карту бонусов талантов из всех способностей героя
         ability_bonuses: dict[str, dict[str, str]] = {}
+        hero_sv_fallback: dict[str, str] = {}
         abilities: list[dict] = []
         for idx, ab in enumerate(h.get("abilities") or []):
             for sv in ab.get("special_values") or []:
                 sv_name = str(sv.get("name") or "")
+                sv_vals = sv.get("values_float") or sv.get("values_int") or []
+                if sv_name and sv_vals:
+                    v0 = sv_vals[0]
+                    hero_sv_fallback.setdefault(
+                        sv_name,
+                        str(int(v0)) if isinstance(v0, float) and v0.is_integer() else (f"{v0:g}" if isinstance(v0, float) else str(v0)),
+                    )
                 for b in sv.get("bonuses") or []:
                     b_name = str(b.get("name") or "")
                     b_val = b.get("value")
@@ -228,7 +245,7 @@ class ValveDatafeedClient:
                 {
                     "id": int(t.get("id") or 0),
                     "slug": str(t.get("name") or ""),
-                    "label": self._format_talent_label(t, ability_bonuses),
+                    "label": self._format_talent_label(t, ability_bonuses, hero_sv_fallback),
                 }
             )
         return abilities, talents, resp.status_code, duration_ms

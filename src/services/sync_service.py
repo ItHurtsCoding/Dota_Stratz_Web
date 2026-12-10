@@ -115,8 +115,14 @@ def compute_meta_rows_from_win_day(
     return rows
 
 
-# Мелкие расходники/варды, которые относятся к старту/саппорту, а не к кор-линии билда
+# Предметы, которые убираем ПОЛНОСТЬЮ отовсюду (включая стартовый закуп): Infused Raindrops (капли)
+DROPPED_ALWAYS_ITEM_IDS = {265}
+DROPPED_ALWAYS_ITEM_SLUGS = {"item_infused_raindrop"}
+
+# Строгий фильтр по ценности: расходники, стартовая мелочь, дешёвые статовые и сырые компоненты
+# (они не должны показываться как кор/ситуативные предметы с таймингом, играми и WR — только в «Стартовом закупе»)
 BUILD_TIMELINE_EXCLUDE_SLUGS = {
+    "item_infused_raindrop",
     "item_tango",
     "item_tango_single",
     "item_flask",
@@ -138,6 +144,10 @@ BUILD_TIMELINE_EXCLUDE_SLUGS = {
     "item_aegis",
     "item_refresher_shard",
     "item_magic_stick",
+    "item_magic_wand",
+    "item_wraith_band",
+    "item_bracer",
+    "item_null_talisman",
     "item_boots",
     "item_gauntlets",
     "item_slippers",
@@ -153,9 +163,50 @@ BUILD_TIMELINE_EXCLUDE_SLUGS = {
     "item_orb_of_frost",
     "item_fluffy_hat",
     "item_crown",
+    "item_diadem",
     "item_gloves",
+    "item_blades_of_attack",
     "item_chainmail",
     "item_cloak",
+    "item_belt_of_strength",
+    "item_boots_of_elves",
+    "item_robe",
+    "item_ogre_axe",
+    "item_blade_of_alacrity",
+    "item_staff_of_wizardry",
+    "item_broadsword",
+    "item_claymore",
+    "item_javelin",
+    "item_mithril_hammer",
+    "item_quarterstaff",
+    "item_helm_of_iron_will",
+    "item_ring_of_health",
+    "item_void_stone",
+    "item_lifesteal",
+    "item_voodoo_mask",
+    "item_blitz_knuckles",
+    "item_cornucopia",
+    "item_shadow_amulet",
+    "item_point_booster",
+    "item_vitality_booster",
+    "item_energy_booster",
+    "item_platemail",
+    "item_talisman_of_evasion",
+    "item_hyperstone",
+    "item_ultimate_orb",
+    "item_demon_edge",
+    "item_mystic_staff",
+    "item_reaver",
+    "item_eagle",
+    "item_relic",
+    "item_tiara_of_selemene",
+    "item_ring_of_tarrasque",
+    "item_ring_of_basilius",
+    "item_headdress",
+    "item_buckler",
+    "item_pers",
+    "item_oblivion_staff",
+    "item_soul_booster",
 }
 
 BOOT_ITEM_IDS = {48, 50, 63, 180, 214, 220, 231, 931}  # BoT, Phase, Treads, Arcane, Tranq, BoT2, Greaves, Bearing
@@ -952,11 +1003,11 @@ class SyncService:
         total_wc = sum(int(w.get("winCount") or 0) for w in win_weeks)
         overall_wr = round((total_wc / total_mc) * 100.0, 1) if total_mc > 0 else 0.0
 
-        # --- Стартовые предметы (поддерживаем несколько веток через instance!) ---
+        # --- Стартовые предметы (поддерживаем несколько веток через instance, капли убраны полностью!) ---
         raw_start = [
             r
             for r in (hs.get("itemStartingPurchase") or [])
-            if not r.get("wasGiven") and int(r.get("itemId") or 0) not in (0, 46)
+            if not r.get("wasGiven") and int(r.get("itemId") or 0) not in ({0, 46} | DROPPED_ALWAYS_ITEM_IDS)
         ]
         starting_items: list[BuildItemStep] = []
         if raw_start:
@@ -967,7 +1018,7 @@ class SyncService:
                 mc = int(r.get("matchCount") or 0)
                 wc = int(r.get("winCount") or 0)
                 it_obj = items_map.get(iid)
-                if not it_obj or mc < top_start_mc * 0.22:
+                if not it_obj or it_obj.name in DROPPED_ALWAYS_ITEM_SLUGS or mc < top_start_mc * 0.22:
                     continue
                 starting_items.append(
                     BuildItemStep(
@@ -1095,6 +1146,8 @@ class SyncService:
                     ),
                 )
             )
+        # Перевёрнутое дерево как в Dota 2: сверху 25 -> 20 -> 15 -> 10
+        talents.reverse()
 
         # --- Контрпики и лучшие союзники (из того же 1 запроса matchUp) ---
         mu_list = hs.get("matchUp") or []
@@ -1149,10 +1202,10 @@ class SyncService:
             raw_iids = [int(pl.get(f"item{i}Id") or 0) for i in range(6)]
             ex_items = []
             for iid in raw_iids:
-                if iid <= 0:
+                if iid <= 0 or iid in DROPPED_ALWAYS_ITEM_IDS:
                     continue
                 it_o = items_map.get(iid)
-                if it_o:
+                if it_o and it_o.name not in DROPPED_ALWAYS_ITEM_SLUGS:
                     ex_items.append({"item_id": iid, "item_name": it_o.label, "item_internal_name": it_o.name})
             ex = {
                 "match_id": mid,
@@ -1179,9 +1232,16 @@ class SyncService:
         parsed_examples.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
         pro_examples = [x[3] for x in parsed_examples[:2]]
 
-        if full_rows:
+        clean_full_rows = [
+            r
+            for r in full_rows
+            if r.item_id not in DROPPED_ALWAYS_ITEM_IDS
+            and items_map.get(r.item_id) is not None
+            and items_map[r.item_id].name not in BUILD_TIMELINE_EXCLUDE_SLUGS
+        ]
+        if clean_full_rows:
             try:
-                self.db.upsert_hero_item_builds(full_rows[:40])
+                self.db.upsert_hero_item_builds(clean_full_rows[:40])
             except Exception:
                 pass
 
@@ -1207,12 +1267,12 @@ class SyncService:
                 "good_against": good_against,
                 "bad_against": bad_against,
                 "best_with": best_with,
-                "guide_v": 2,
+                "guide_v": 3,
             },
         )
         return SyncReport(
             ok=True,
-            message=f"Билд 7k+ загружен: {hero_name} ({position_id}, {total_mc:,} матчей).".replace(",", " "),
+            message=f"Билд ({bracket_basic}) загружен: {hero_name} ({position_id}, {total_mc:,} матчей).".replace(",", " "),
             api_calls_made=1,
             meta_rows_updated=len(core_items),
         )
