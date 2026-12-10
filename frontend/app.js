@@ -3839,7 +3839,7 @@ function renderNavigator(view) {
 
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:auto;">
             <span class="muted-label" style="font-size:11.5px;">Шаг ${activeIdx + 1} из ${sections.length} · Нажимайте на разделы слева для переключения</span>
-            <button type="button" class="btn btn-primary nav-cta-btn" style="background:${cur.accent};color:#09101a;font-weight:800;" data-nav-go="${cur.tab}">Перейти в «${esc(cur.title)}» →</button>
+            <button type="button" class="btn nav-cta-btn" style="background:${cur.glow};color:${cur.accent};border:1px solid ${cur.accent}70;font-weight:700;" data-nav-go="${cur.tab}">Перейти в «${esc(cur.title)}» →</button>
           </div>
         </div>
       </div>
