@@ -3512,11 +3512,11 @@ function renderNavigator(view) {
       renderDemo: () => `
         <div class="nav-demo-box">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="fw-700" style="font-size:12px;color:#f0b429;">Интерактивное превью · Клик по герою откроет гайд</span>
+            <span class="fw-700" style="font-size:12px;color:#f0b429;">Интерактивное превью · Выберите ранг и нажмите на героя</span>
             <div class="pill-group" style="padding:1px;">
-              <span class="pill-btn active" style="padding:2px 7px;font-size:10px;">Immortal</span>
-              <span class="pill-btn" style="padding:2px 7px;font-size:10px;">Divine</span>
-              <span class="pill-btn" style="padding:2px 7px;font-size:10px;">Все остальные</span>
+              ${[["IMMORTAL", "Immortal"], ["DIVINE", "Divine"], ["OTHER", "Все остальные"]].map(([code, lbl]) => `
+                <button type="button" class="pill-btn ${(state.overviewRankTier || "IMMORTAL") === code ? "active" : ""}" data-nav-ov-rank="${code}" style="padding:2px 7px;font-size:10px;">${lbl}</button>
+              `).join("")}
             </div>
           </div>
           <div class="grid-3">
@@ -3525,7 +3525,7 @@ function renderNavigator(view) {
               { id: 32, pos: "POSITION_2", role: "Mid", name: "Riki", slug: "riki", wr: "55.9%", items: ["power_treads", "diffusal_blade", "manta", "disperser"] },
               { id: 50, pos: "POSITION_5", role: "Hard Sup", name: "Dazzle", slug: "dazzle", wr: "55.6%", items: ["arcane_boots", "solar_crest", "glimmer_cape", "aghanims_shard"] },
             ].map((c) => `
-              <div class="chip" style="padding:8px;cursor:pointer;display:flex;flex-direction:column;gap:6px;" data-nav-preview-hero="${c.id}" data-nav-preview-pos="${c.pos}">
+              <div class="nav-hero-chip" data-nav-preview-hero="${c.id}" data-nav-preview-pos="${c.pos}">
                 <div style="display:flex;justify-content:space-between;align-items:center;">
                   <div class="hero-cell" style="font-size:12px;"><img class="hero-icon" src="${heroPortrait(c.slug)}" alt="" /><span>${c.name}</span></div>
                   <span class="badge tier-S">${c.wr}</span>
@@ -3567,7 +3567,7 @@ function renderNavigator(view) {
                 [15, "+15% Cleave", "84%", "-4с кд Storm Hammer", "16%", true],
                 [10, "+20 скорости атаки", "64%", "+3с Warcry", "36%", false],
               ].map(([lvl, lTxt, lPct, rTxt, rPct, lWin]) => `
-                <div style="display:grid;grid-template-columns:1fr 30px 1fr;gap:5px;font-size:10.5px;align-items:center;">
+                <div class="nav-talent-row">
                   <span style="text-align:right;color:${lWin ? "#f0b429" : "#94a3b8"};">${lTxt} (${lPct})</span>
                   <span class="badge" style="background:#233042;color:#f0b429;font-size:10px;padding:1px 4px;">${lvl}</span>
                   <span style="color:${!lWin ? "#f0b429" : "#94a3b8"};">${rTxt} (${rPct})</span>
@@ -3584,7 +3584,7 @@ function renderNavigator(view) {
                   ["black_king_bar", "BKB", "~23м · 57%"],
                   ["greater_crit", "Daedalus", "~30м · 63%"],
                 ].map(([slug, nm, meta]) => `
-                  <div style="display:flex;align-items:center;gap:5px;background:var(--card);border:1px solid var(--border);border-radius:6px;padding:3px 6px;">
+                  <div class="nav-item-pill">
                     <img class="item-icon" src="${itemImg(slug)}" alt="" style="width:24px;height:18px;" />
                     <div style="line-height:1.15;">
                       <div style="font-size:10.5px;font-weight:700;">${nm}</div>
@@ -3613,17 +3613,21 @@ function renderNavigator(view) {
       ],
       renderDemo: () => `
         <div class="nav-demo-box">
-          <div class="fw-700" style="font-size:12px;color:#56e37a;">Ваш текущий состав команды (${activeRoster.length}/5 активных)</div>
-          <div class="grid-5" style="gap:7px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="fw-700" style="font-size:12px;color:#56e37a;">Ваш текущий состав команды (${activeRoster.length}/5 активных)</span>
+            <span class="muted-label" style="font-size:11px;">Нажмите на игрока, чтобы сразу открыть его пул</span>
+          </div>
+          <div class="grid-5" style="gap:8px;">
             ${[1, 2, 3, 4, 5].map((slot) => {
               const m = activeRoster.find((x) => x.slot === slot);
               const r = ROLE_META[slot];
               return `
-                <div class="chip" style="padding:7px;display:flex;flex-direction:column;align-items:center;gap:4px;text-align:center;border-top:2px solid ${r.accent};">
-                  <span style="font-size:10px;font-weight:800;color:${r.accent};">POS ${slot}</span>
-                  ${m?.avatar ? `<img class="avatar-img" style="width:34px;height:34px;" src="${esc(m.avatar)}" alt="" />` : `<div class="avatar-img" style="width:34px;height:34px;"></div>`}
-                  <span class="fw-700" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;">${esc(m?.custom_name || r.name)}</span>
-                </div>`;
+                <button type="button" class="nav-player-card" style="--p-accent:${r.accent};" data-nav-team-sid="${m?.steam_account_id || 0}" title="Открыть пул героев: ${esc(m?.custom_name || r.name)}">
+                  <span style="position:relative;z-index:1;font-size:10px;font-weight:800;color:${r.accent};">POS ${slot} · ${r.name.split(" ")[0]}</span>
+                  ${m?.avatar ? `<img class="avatar-img" style="width:38px;height:38px;" src="${esc(m.avatar)}" alt="" />` : `<div class="avatar-img" style="width:38px;height:38px;"></div>`}
+                  <span class="fw-700" style="position:relative;z-index:1;font-size:12px;color:var(--text-strong);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;">${esc(m?.custom_name || r.name)}</span>
+                  <span class="nav-player-cta">Открыть пул →</span>
+                </button>`;
             }).join("")}
           </div>
         </div>`,
@@ -3691,7 +3695,7 @@ function renderNavigator(view) {
               ["s4", "POS 4", "grimstroke", "Grimstroke"],
               ["s5", "POS 5", "dazzle", "Dazzle"],
             ].map(([cls, pos, slug, nm]) => `
-              <div class="nav-demo-slot ${cls}">
+              <div class="nav-demo-slot ${cls}" data-nav-go="draft" title="Открыть Draft Simulator 9000">
                 <span style="font-size:9.5px;font-weight:800;color:#94a3b8;">${pos}</span>
                 <img src="${heroPortrait(slug)}" alt="${nm}" style="width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:5px;" />
                 <span style="font-size:10.5px;font-weight:700;">${nm}</span>
@@ -3794,7 +3798,7 @@ function renderNavigator(view) {
                 <div class="fw-800" style="font-size:13px;color:${idx === activeIdx ? s.accent : "var(--text-strong)"};">${esc(s.title)}</div>
                 <div class="muted-label" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.badge)}</div>
               </div>
-              <span style="font-size:12px;color:${idx === activeIdx ? s.accent : "#64748b"};font-weight:800;">→</span>
+              <span class="nav-tour-arrow" style="font-size:12px;color:${idx === activeIdx ? s.accent : "#64748b"};font-weight:800;">→</span>
             </button>
           `).join("")}
         </div>
@@ -3835,7 +3839,7 @@ function renderNavigator(view) {
 
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:auto;">
             <span class="muted-label" style="font-size:11.5px;">Шаг ${activeIdx + 1} из ${sections.length} · Нажимайте на разделы слева для переключения</span>
-            <button type="button" class="btn btn-primary" style="background:${cur.accent};color:#09101a;font-weight:800;" data-nav-go="${cur.tab}">Перейти в «${esc(cur.title)}» →</button>
+            <button type="button" class="btn btn-primary nav-cta-btn" style="background:${cur.accent};color:#09101a;font-weight:800;" data-nav-go="${cur.tab}">Перейти в «${esc(cur.title)}» →</button>
           </div>
         </div>
       </div>
@@ -3858,7 +3862,7 @@ function renderNavigator(view) {
             <div class="nav-tile-body">
               <div style="font-size:12.5px;color:#cbd5e1;line-height:1.45;">${esc(s.why)}</div>
               <div style="margin-top:auto;display:flex;justify-content:flex-end;">
-                <span style="font-size:12px;font-weight:800;color:${s.accent};">Открыть →</span>
+                <span class="nav-tile-arrow" style="font-size:12px;font-weight:800;color:${s.accent};">Открыть →</span>
               </div>
             </div>
           </div>
@@ -3883,6 +3887,20 @@ function renderNavigator(view) {
   view.querySelector("#nav-tour-next")?.addEventListener("click", () => {
     state.navigatorActiveIdx = (activeIdx + 1) % sections.length;
     renderNavigator(view);
+  });
+  view.querySelectorAll("[data-nav-team-sid]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sid = Number(btn.dataset.navTeamSid || 0);
+      if (sid > 0) state.teamSelectedSid = sid;
+      switchTab("team");
+    });
+  });
+  view.querySelectorAll("[data-nav-ov-rank]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.overviewRankTier = btn.dataset.navOvRank;
+      renderNavigator(view);
+    });
   });
   view.querySelectorAll("[data-nav-preview-hero]").forEach((el) => {
     el.addEventListener("click", (e) => {

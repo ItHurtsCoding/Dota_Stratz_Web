@@ -1335,6 +1335,175 @@ body {
   object-fit: cover;
   border: 1px solid rgba(255,255,255,0.12);
   flex-shrink: 0;
+  transition: transform 0.2s ease, border-color 0.2s ease;
+}
+.nav-tour-tab:hover .nav-tour-thumb,
+.nav-tour-tab.active .nav-tour-thumb {
+  transform: scale(1.1);
+  border-color: var(--tab-accent, #58c4dc);
+}
+.nav-tour-arrow {
+  display: inline-block;
+  transition: transform 0.18s ease, color 0.18s ease;
+}
+.nav-tour-tab:hover .nav-tour-arrow {
+  transform: translateX(4px);
+  color: var(--tab-accent, #58c4dc);
+}
+
+/* Interactive Player Cards in Team Preview */
+.nav-player-card {
+  position: relative;
+  overflow: hidden;
+  padding: 9px 7px;
+  border-radius: 10px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-top: 2px solid var(--p-accent, #56e37a);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  text-align: center;
+  cursor: pointer;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 0.2s ease,
+              box-shadow 0.22s ease,
+              background 0.2s ease;
+}
+.nav-player-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 0%, var(--p-accent, #56e37a), transparent 72%);
+  opacity: 0;
+  transition: opacity 0.22s ease;
+  pointer-events: none;
+}
+.nav-player-card:hover {
+  transform: translateY(-5px) scale(1.03);
+  border-color: var(--p-accent, #56e37a);
+  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.45), 0 0 16px -4px var(--p-accent, #56e37a);
+  background: rgba(24, 34, 48, 0.96);
+}
+.nav-player-card:hover::before { opacity: 0.16; }
+.nav-player-card:active { transform: translateY(-2px) scale(1.01); }
+.nav-player-card .avatar-img {
+  position: relative;
+  z-index: 1;
+  transition: transform 0.22s ease, box-shadow 0.22s ease, border-color 0.22s ease;
+}
+.nav-player-card:hover .avatar-img {
+  transform: scale(1.13);
+  border-color: var(--p-accent, #56e37a);
+  box-shadow: 0 0 12px -2px var(--p-accent, #56e37a);
+}
+.nav-player-cta {
+  position: relative;
+  z-index: 1;
+  font-size: 9.5px;
+  font-weight: 800;
+  color: var(--p-accent, #56e37a);
+  opacity: 0.55;
+  transform: translateY(2px);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.nav-player-card:hover .nav-player-cta {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* Interactive Hero & Item Chips inside Navigator Demos */
+.nav-hero-chip {
+  position: relative;
+  overflow: hidden;
+  padding: 9px;
+  border-radius: 10px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+}
+.nav-hero-chip:hover {
+  transform: translateY(-4px);
+  border-color: #f0b429;
+  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.42), 0 0 14px -4px rgba(240, 180, 41, 0.55);
+  background: rgba(24, 34, 48, 0.96);
+}
+.nav-hero-chip .item-icon {
+  transition: transform 0.18s ease;
+}
+.nav-hero-chip:hover .item-icon {
+  transform: translateY(-2px) scale(1.08);
+}
+
+.nav-item-pill {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 7px;
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.nav-item-pill:hover {
+  transform: translateY(-2px) scale(1.04);
+  border-color: #58c4dc;
+  box-shadow: 0 4px 12px rgba(88, 196, 220, 0.22);
+}
+
+.nav-talent-row {
+  display: grid;
+  grid-template-columns: 1fr 30px 1fr;
+  gap: 5px;
+  font-size: 10.5px;
+  align-items: center;
+  padding: 2px 4px;
+  border-radius: 5px;
+  transition: background 0.15s ease;
+}
+.nav-talent-row:hover {
+  background: rgba(240, 180, 41, 0.1);
+}
+
+.nav-demo-slot {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px;
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.nav-demo-slot:hover {
+  animation-play-state: paused !important;
+  transform: translateY(-4px) scale(1.05) !important;
+  border-color: #fb7185 !important;
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.45), 0 0 14px -3px rgba(251, 113, 133, 0.6) !important;
+}
+
+.nav-tile-arrow {
+  display: inline-block;
+  transition: transform 0.18s ease;
+}
+.nav-tile:hover .nav-tile-arrow {
+  transform: translateX(4px);
+}
+
+.nav-cta-btn {
+  transition: transform 0.16s ease, box-shadow 0.18s ease, filter 0.16s ease;
+}
+.nav-cta-btn:hover {
+  transform: translateY(-2px);
+  filter: brightness(1.08);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
 }
 
 .nav-stage {
@@ -1386,17 +1555,6 @@ body {
 }
 .nav-demo-bar {
   animation: navBarWave 2.4s ease-in-out infinite;
-}
-.nav-demo-slot {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 5px;
-  background: var(--card);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  transition: transform 0.2s;
 }
 .nav-demo-slot.s1 { animation: navSlotCycle 5s infinite 0s; }
 .nav-demo-slot.s2 { animation: navSlotCycle 5s infinite 1s; }
