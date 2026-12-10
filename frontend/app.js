@@ -300,6 +300,7 @@ async function renderActiveTab() {
     else if (state.activeTab === "matches") await renderMatches(view);
     else if (state.activeTab === "draft") await renderDraft(view);
     else if (state.activeTab === "profile") await renderProfile(view);
+    else if (state.activeTab === "navigator") renderNavigator(view);
     else if (state.activeTab === "settings") await renderSettings(view);
   } catch (err) {
     view.innerHTML = `<div class="card text-red">Ошибка загрузки: ${esc(err.message)}</div>`;
@@ -364,9 +365,9 @@ async function renderOverview(view) {
 
   view.innerHTML = `
     <div class="page-header">
-      <div>
-        <div class="section-title">Обзор команды и 7k+ меты</div>
-        <div class="muted-label">Актуальный срез ${esc(rm.sub)} по 5 позициям · ${sc.is_refreshing ? `<span class="text-cyan fw-700">обновляем свежий срез...</span>` : `кэш ${esc(sc.updated_label || "—")} (авто-TTL ${sc.ttl_hours || 6}ч)`}</div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div class="section-title">Обзор команды и меты</div>
+        ${sc.is_refreshing ? `<span class="badge" style="background:#142d3b;color:#58c4dc;">Обновляем...</span>` : ""}
       </div>
       <div class="toolbar-row">
         <button id="ov-sync-meta" class="btn btn-cyan">${esc(rm.btn)}</button>
@@ -585,9 +586,9 @@ async function renderMeta(view) {
   const msc = data.slice_cache || {};
   view.innerHTML = `
     <div class="page-header">
-      <div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
         <div class="section-title">Мета и билды (${filtered.length} героев)</div>
-        <div class="muted-label">Клик по герою → 7k+ гайд, предметы, скиллы, таланты и про-пример · ${msc.is_refreshing ? `<span class="text-cyan fw-700">обновляем свежий срез...</span>` : `кэш ${esc(msc.updated_label || "—")} (авто-TTL ${msc.ttl_hours || 6}ч)`}</div>
+        ${msc.is_refreshing ? `<span class="badge" style="background:#142d3b;color:#58c4dc;">Обновляем...</span>` : ""}
       </div>
       <div class="toolbar-row">
         <div class="pill-group">
@@ -719,9 +720,6 @@ async function openHeroBuildsModal(heroId, posId = "AUTO", bracket = null) {
             </div>
           </div>
         </div>
-        <span class="muted-label" style="font-size:11px;">
-          ${ci.auto_fetched ? "Загружено с STRATZ (1 запрос)" : "Локальный кэш"} · ${esc(ci.age_label || "")} (TTL ${ci.ttl_hours || 24}ч)
-        </span>
       </div>`;
 
     // 3. Реальные примеры 7k+ / Pro игроков
@@ -901,10 +899,7 @@ async function renderTeam(view) {
 
   view.innerHTML = `
     <div class="page-header">
-      <div>
-        <div class="section-title">Команда и подбор героев</div>
-        <div class="muted-label">В списке выбора может быть сколько угодно игроков — данные STRATZ подгружаются только для 5 активных слотов</div>
-      </div>
+      <div class="section-title">Команда и подбор героев</div>
       <div class="toolbar-row">
         <button id="team-add-reserve" class="btn btn-cyan">+ Добавить в запас</button>
         <button id="team-open-roster" class="btn">Состав команды (${roster.length})</button>
@@ -957,8 +952,7 @@ async function renderTeam(view) {
     ${reserveList.length ? `
       <div class="card" style="display:flex;flex-direction:column;gap:8px;">
         <div class="page-header">
-          <div class="fw-700" style="font-size:13.5px;">Запас / список выбора (${reserveList.length})</div>
-          <span class="muted-label">Данные запасных не подгружаются, пока вы не поставите игрока в слот POS 1–5</span>
+          <div class="fw-700" style="font-size:13.5px;">Запас (${reserveList.length})</div>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:8px;">
           ${reserveList.map((rm) => `
@@ -2499,10 +2493,7 @@ async function renderDraft(view) {
 
   view.innerHTML = `
     <div class="page-header">
-      <div>
-        <div class="section-title" style="color:#fb7185;">Draft Simulator 9000</div>
-        <div class="muted-label">Оценка драфта по личному пулу, синергиям, стадиям игры, Рошану и прогнозу победы P(Win)</div>
-      </div>
+      <div class="section-title" style="color:#fb7185;">Draft Simulator 9000</div>
       <button id="d-sync-matchups" class="btn btn-primary">Загрузить синергии (1 запрос)</button>
     </div>
 
@@ -3221,10 +3212,7 @@ async function renderProfile(view, forceRefresh = false) {
 
   view.innerHTML = `
     <div class="page-header">
-      <div>
-        <div class="section-title" style="color:#a78bfa;">Профиль и индивидуальный прогресс</div>
-        <div class="muted-label">Отслеживание личной статистики, формы, графика прогресса и пула героев по SteamID64 — можно менять игрока в любой момент</div>
-      </div>
+      <div class="section-title" style="color:#a78bfa;">Профиль и индивидуальный прогресс</div>
       ${p ? `
         <div class="toolbar-row">
           <button type="button" id="prof-refresh-btn" class="btn btn-cyan">Обновить профиль</button>
@@ -3292,9 +3280,8 @@ async function renderProfile(view, forceRefresh = false) {
             </div>
           </div>
         </div>
-        <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+        <div style="display:flex;align-items:center;gap:6px;">
           <a href="${esc(p.stratz_url)}" target="_blank" rel="noopener" class="btn btn-sm btn-ghost" style="text-decoration:none;">Открыть на STRATZ ↗</a>
-          <span class="muted-label" style="font-size:11px;">${ci?.cached ? "Локальный кэш" : "Свежие данные STRATZ"} · ${esc(ci?.age_label || "")}</span>
         </div>
       </div>
 
@@ -3490,6 +3477,158 @@ async function renderProfile(view, forceRefresh = false) {
         p?.rank_bracket || state.overviewRankTier || "IMMORTAL"
       );
     });
+  });
+}
+
+// ------------------------------------------------------------------
+// 5.8. SITE NAVIGATOR / GUIDE (ALL TABS EXCEPT SETTINGS)
+// ------------------------------------------------------------------
+function renderNavigator(view) {
+  const sections = [
+    {
+      tab: "overview",
+      title: "Обзор",
+      accent: "#f0b429",
+      badge: "Стартовый экран",
+      why: "Быстрая сводка состояния команды и актуальной меты патча перед поиском игры.",
+      how: [
+        "Вверху — 5 главных показателей: актуальный патч, винрейт 5-стака, исход последнего матча, средний рейтинг и форма команды за последние 10 игр (с переключением Ranked / Другие / Все).",
+        "Ниже — 5-колоночная витрина меты по всем позициям (POS 1–5) с переключателем рангов Immortal / Divine / Все остальные и сортировкой по тиру, винрейту или матчам.",
+        "Нажмите на любого героя — откроется его карточка с закупкой, раскачкой, талантами и примерами игр именно на выбранном ранге.",
+      ],
+    },
+    {
+      tab: "meta",
+      title: "Мета и билды",
+      accent: "#58c4dc",
+      badge: "Анализ патча",
+      why: "Подробный тир-лист всех 127 героев с фильтрами по позициям и рангам от Herald до Immortal.",
+      how: [
+        "Переключайтесь между Тирлистом (S/A/B/C/D) и Таблицей (сортировка по рейтингу, WR, тренду за 3 дня, пикрейту и матчам).",
+        "Выбирайте нужную позицию и брекет — клик по герою сразу откроет его лучшую роль и винрейт именно для выбранного ранга.",
+        "В карточке героя: стартовый закуп (без капель), ключевые и ситуативные предметы с таймингами, раскачка 1–10, дерево талантов (25 → 10), контрпики, союзники и реальные хайскилл-игры.",
+      ],
+    },
+    {
+      tab: "team",
+      title: "Команда",
+      accent: "#56e37a",
+      badge: "Подбор под состав",
+      why: "Выбор лучшего героя конкретному игроку с учётом его личного пула, позиции и синергии со стаком.",
+      how: [
+        "Управляйте 5 активными позициями (POS 1–5) и списком запаса — игроков можно добавлять по SteamID64 и свободно менять местами.",
+        "Кликните по карточке игрока, чтобы увидеть его пул героев с оценкой вердикта, личным WR, силой в мете на его позиции и связкой с уже выбранными пиками тиммейтов.",
+        "Кнопка «Гайд и билд» открывает сборку героя сразу под позицию и ранг выбранного игрока.",
+      ],
+    },
+    {
+      tab: "matches",
+      title: "Матчи",
+      accent: "#ff8b5c",
+      badge: "Разбор игр и ошибок",
+      why: "Детальный пост-матч разбор сыгранных игр и поиск системных слабых мест команды.",
+      how: [
+        "В режиме «Разбор матчей» доступны графики перевеса (золото, шанс победы, киллы), таймлайн событий, дуэли 10 игроков по позициям и сортируемая таблица с KDA, DPM и GPM vs визави.",
+        "В режиме «Ошибки команды» — сводка сливов перевеса, реализации преимущества (+4k NW), профили точек роста каждого игрока и статистика линий Radiant / Dire.",
+        "Используйте фильтры по составу (5-стак, пати, отдельный игрок), режиму игры и выборке (от последних 10 до 500 матчей).",
+      ],
+    },
+    {
+      tab: "draft",
+      title: "Draft Simulator 9000",
+      accent: "#fb7185",
+      badge: "Сборка и проверка драфта",
+      why: "Симуляция драфта 5 на 5 до старта игры: оценка синергий, линий, стадий игры и прогноза победы P(Win).",
+      how: [
+        "Используйте быстрый поиск героя (поддерживает RU/EN и сокращения вроде AM, PA, DS) или жёлтую кнопку «Подобрать пик» — пошаговый мастер проведёт от Carry до Hard Support.",
+        "Выставляйте героев врага по позициям 1–5, чтобы увидеть прогноз по всем 3 линиям, контрпики и сравнение силы драфтов по стадиям.",
+        "Изучайте блок «Почему драфт оценён именно так» (контроль сквозь BKB, баланс физ/маг урона, инициация, Рошан, пуш, отпуш) и факторный прогноз P(Win).",
+      ],
+    },
+    {
+      tab: "profile",
+      title: "Профиль",
+      accent: "#a78bfa",
+      badge: "Личный прогресс",
+      why: "Отслеживание индивидуальной статистики, динамики формы и пула героев любого игрока по SteamID64.",
+      how: [
+        "Введите SteamID64, Steam32 или ссылку на профиль Steam/STRATZ — либо выберите любого участника команды в один клик.",
+        "Отслеживайте тренд винрейта за последние 10/30 игр, средний IMP, KDA, GPM/XPM, график прогресса (WR / IMP / GPM) и результаты по всем 5 позициям.",
+        "Меняйте игрока в любой момент — история недавних профилей сохраняется, а клик по герою открывает его гайд под ранг этого игрока.",
+      ],
+    },
+  ];
+
+  const steps = [
+    { num: "1", title: "Посмотрите мету", desc: "В «Обзоре» или «Мете» выберите свой ранг и присмотрите сильных героев.", tab: "overview", accent: "#f0b429" },
+    { num: "2", title: "Соберите драфт", desc: "В «Draft Simulator» проверьте синергии, линии, пуш и прогноз P(Win).", tab: "draft", accent: "#fb7185" },
+    { num: "3", title: "Разберите матч", desc: "В «Матчах» найдите переломные моменты, дуэли и ошибки команды.", tab: "matches", accent: "#ff8b5c" },
+    { num: "4", title: "Следите за ростом", desc: "В «Профиле» отслеживайте свой тренд WR, IMP и пул по SteamID64.", tab: "profile", accent: "#a78bfa" },
+  ];
+
+  view.innerHTML = `
+    <div class="page-header">
+      <div class="section-title" style="color:#38bdf8;">Навигатор по сайту</div>
+    </div>
+
+    <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+      <div class="fw-800" style="font-size:14px;">Как быстро ориентироваться в трекере</div>
+      <div class="grid-4">
+        ${steps.map((st) => `
+          <div class="chip" style="display:flex;flex-direction:column;gap:6px;cursor:pointer;border-top:2px solid ${st.accent};" data-nav-go="${st.tab}">
+            <div style="display:flex;align-items:center;gap:7px;">
+              <span class="badge" style="background:#1c2736;color:${st.accent};border:1px solid ${st.accent};font-weight:800;">Шаг ${st.num}</span>
+              <span class="fw-800" style="font-size:13px;">${esc(st.title)}</span>
+            </div>
+            <div class="muted-label" style="font-size:12px;line-height:1.45;">${esc(st.desc)}</div>
+          </div>
+        `).join("")}
+      </div>
+    </div>
+
+    <div class="grid-2">
+      ${sections.map((s) => `
+        <div class="card" style="display:flex;flex-direction:column;gap:10px;border-left:3px solid ${s.accent};">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="fw-800" style="font-size:16px;color:${s.accent};">${esc(s.title)}</span>
+              <span class="badge" style="background:#182230;color:#cbd5e1;border:1px solid var(--border);">${esc(s.badge)}</span>
+            </div>
+            <button type="button" class="btn btn-sm btn-cyan" data-nav-go="${s.tab}">Открыть →</button>
+          </div>
+          <div style="font-size:13px;font-weight:600;color:var(--text-strong);line-height:1.45;">
+            <span class="muted-label" style="font-weight:700;">Зачем нужна: </span>${esc(s.why)}
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px;margin-top:2px;">
+            ${s.how.map((line) => `
+              <div style="font-size:12.5px;color:#cbd5e1;line-height:1.45;display:flex;gap:7px;">
+                <span style="color:${s.accent};font-weight:800;">•</span>
+                <span>${esc(line)}</span>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      `).join("")}
+    </div>
+
+    <div class="card" style="display:flex;flex-direction:column;gap:8px;">
+      <div class="fw-800" style="font-size:14px;">Полезные приёмы</div>
+      <div class="grid-3">
+        <div class="chip" style="font-size:12px;line-height:1.45;">
+          <b class="text-gold">Режим игры в шапке</b> — переключение в правом верхнем углу (например, <i>Ranked All Pick</i> или <i>Turbo</i>) сразу перестраивает статистику по всему сайту.
+        </div>
+        <div class="chip" style="font-size:12px;line-height:1.45;">
+          <b class="text-cyan">Клик по любому герою</b> — в Обзоре, Мете, Команде и Профиле открывает его актуальную сборку, таланты и винрейт именно под выбранный ранг.
+        </div>
+        <div class="chip" style="font-size:12px;line-height:1.45;">
+          <b class="text-green">Сортировка в таблицах</b> — заголовки всех таблиц кликабельны: можно мгновенно отсортировать героев и матчи по WR, KDA, IMP, GPM или урону.
+        </div>
+      </div>
+    </div>
+  `;
+
+  view.querySelectorAll("[data-nav-go]").forEach((el) => {
+    el.addEventListener("click", () => switchTab(el.dataset.navGo));
   });
 }
 
