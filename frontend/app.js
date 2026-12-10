@@ -134,6 +134,14 @@ function fmtNum(n) {
   return Number(n || 0).toLocaleString("ru-RU");
 }
 
+function fmtDate(ts) {
+  const sec = Number(ts || 0);
+  if (!sec) return "—";
+  const d = new Date(sec * 1000);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit", year: "2-digit" });
+}
+
 function wrColor(wr) {
   if (wr >= 52) return { bar: "#2ea043", txt: "#56e37a" };
   if (wr <= 47.5) return { bar: "#d9534f", txt: "#ff7b7b" };
