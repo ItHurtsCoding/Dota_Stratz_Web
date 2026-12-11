@@ -3555,17 +3555,17 @@ function renderNavigator(view) {
       renderDemo: () => `
         <div class="nav-demo-box">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="fw-700" style="font-size:12px;color:#58c4dc;">Живой пример карточки · Таланты 25 → 10 и ключевые предметы</span>
-            <button type="button" class="btn btn-sm btn-ghost" data-nav-preview-hero="18" data-nav-preview-pos="POSITION_1">Открыть гайд Sven ↗</button>
+            <span class="fw-700" style="font-size:12px;color:#58c4dc;">Живой пример карточки Invoker · Таланты 25 → 10 и ключевые предметы</span>
+            <button type="button" class="btn btn-sm btn-ghost" data-nav-preview-hero="74" data-nav-preview-pos="POSITION_2">Открыть гайд Invoker ↗</button>
           </div>
           <div class="grid-2" style="gap:10px;">
             <div class="chip" style="padding:8px 10px;display:flex;flex-direction:column;gap:5px;">
-              <div class="muted-label" style="font-size:10.5px;font-weight:700;">ДЕРЕВО ТАЛАНТОВ (25 → 10)</div>
+              <div class="muted-label" style="font-size:10.5px;font-weight:700;">ДЕРЕВО ТАЛАНТОВ INVOKER (25 → 10)</div>
               ${[
-                [25, "+1.25с стана", "78%", "+50% God's Strength", "22%", true],
-                [20, "+25% вампиризма", "31%", "+10 к броне Warcry", "69%", false],
-                [15, "+15% Cleave", "84%", "-4с кд Storm Hammer", "16%", true],
-                [10, "+20 скорости атаки", "64%", "+3с Warcry", "36%", false],
+                [25, "+2 метеорита Chaos Meteor", "71%", "Deafening Blast вокруг", "29%", true],
+                [20, "Доп. минус броня Forge Spirit", "0%", "Эффекты сфер ×2", "100%", false],
+                [15, "-6с кд Cold Snap", "85%", "+25 урон/АС Alacrity", "15%", true],
+                [10, "-5с кд Tornado", "11%", "+40 урона/с Ice Wall", "89%", false],
               ].map(([lvl, lTxt, lPct, rTxt, rPct, lWin]) => `
                 <div class="nav-talent-row">
                   <span style="text-align:right;color:${lWin ? "#f0b429" : "#94a3b8"};">${lTxt} (${lPct})</span>
@@ -3575,14 +3575,14 @@ function renderNavigator(view) {
               `).join("")}
             </div>
             <div class="chip" style="padding:8px 10px;display:flex;flex-direction:column;gap:6px;">
-              <div class="muted-label" style="font-size:10.5px;font-weight:700;">КЛЮЧЕВЫЕ ПРЕДМЕТЫ (БЕЗ КАПЕЛЬ И МЕЛОЧИ)</div>
+              <div class="muted-label" style="font-size:10.5px;font-weight:700;">КЛЮЧЕВЫЕ ПРЕДМЕТЫ INVOKER (БЕЗ КАПЕЛЬ И МЕЛОЧИ)</div>
               <div style="display:flex;flex-wrap:wrap;gap:5px;">
                 ${[
-                  ["power_treads", "Treads", "~7м · 53%"],
-                  ["echo_sabre", "Echo Sabre", "~14м · 56%"],
-                  ["blink", "Blink", "~19м · 58%"],
-                  ["black_king_bar", "BKB", "~23м · 57%"],
-                  ["greater_crit", "Daedalus", "~30м · 63%"],
+                  ["kaya", "Kaya", "~10м · 51%"],
+                  ["meteor_hammer", "Meteor Hammer", "~11м · 51%"],
+                  ["travel_boots", "Travel Boots", "~19м · 54%"],
+                  ["blink", "Blink Dagger", "~24м · 61%"],
+                  ["octarine_core", "Octarine Core", "~28м · 63%"],
                 ].map(([slug, nm, meta]) => `
                   <div class="nav-item-pill">
                     <img class="item-icon" src="${itemImg(slug)}" alt="" style="width:24px;height:18px;" />
